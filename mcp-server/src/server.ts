@@ -22,13 +22,30 @@ const authenticateMCP = (req: Request, res: Response, next: NextFunction): void 
     return next();
   }
 
-  const providedKey = (req.headers['x-mcp-api-key'] || req.headers['authorization']?.replace('Bearer ', '')) as string | undefined;
+
+const extractApiKey = (req: Request): string | undefined => {
+  const headerKey = req.headers["x-mcp-api-key"];
+  if (typeof headerKey === "string" && headerKey.trim().length > 0) {
+    return headerKey.trim();
+  }
+
+  const authHeader = req.headers["authorization"];
+  if (typeof authHeader === "string") {
+    const match = authHeader.match(/^Bearer\s+(\S+)$/i);
+    if (match) {
+      return match[1];
+    }
+  }
+
+  return undefined;
+};
 
   if (!MCP_API_KEY) {
     res.status(500).json({ error: 'Server Security Error: MCP_API_KEY is not configured.' });
     return;
   }
 
+  const providedKey = extractApiKey(req);
   if (!providedKey) {
     res.status(401).json({ error: 'Unauthorized: Missing MCP API Key.' });
     return;
@@ -509,7 +526,6 @@ function createMcpServer() {
     return server;
 }
 
-const server = createMcpServer();
 // Store active sessions for each connected client
 const transports = new Map<string, StreamableHTTPServerTransport>();
 

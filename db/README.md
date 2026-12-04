@@ -68,7 +68,7 @@ Tracks transactional processing stages for orders:
 
 ### 3. `log_sender_enum`
 
-Identifies message authorship within conversation history:
+Identifies message authorship within conversation notes:
 
 - `USER`: Message sent by the lead/customer.
 
@@ -231,9 +231,9 @@ Message records associated with leads.
     
     - `media_id` (`TEXT`)
     
-    - `created_at` (`TIMESTAMP`, `DEFAULT NOW()`)
+    - `created_at` (`TIMESTAMPTZ`, `DEFAULT NOW()`)
     
-    - `updated_at` (`TIMESTAMP`, `DEFAULT NOW()`)
+    - `updated_at` (`TIMESTAMPTZ`, `DEFAULT NOW()`)
 
 - **Partitioned Messages Table**:
 
@@ -264,7 +264,7 @@ Dedicated system and technical log repository for monitoring workflow executions
 
     - `error_message` (`TEXT`, `NOT NULL`): **Exception Narrative / Stack Description**.
 
-    - `error_description ` (`TEXT`)
+    - `error_description` (`TEXT`)
 
     - `error_details` (`JSONB`, `DEFAULT '{}'::jsonb`): **Raw Payload Exception State**.
 
@@ -412,16 +412,16 @@ To ensure future-proof schema evolution, object ownership is centered around `db
 
 - **Read-Only (`SELECT`)**: `public.products`
 
-- **Operational Write (`SELECT`, `INSERT`, `UPDATE`)***: `public.leads`, `public.orders`, `public.order_items`, `public.lead_interests`, `public.conversation_logs`, `public.messages`
+- **Operational Write (`SELECT`, `INSERT`, `UPDATE`)***: `public.leads`, `public.orders`, `public.order_items`, `public.lead_interests`, `public.conversation_logs`, `public.messages`, `public.system_logs`
 
 - **Forbidden**: `DELETE` access on all tables; DDL operations.
 
 
 #### `mcp_app_role` Permissions
 
-- **Read-Only (`SELECT`)**: `public.products`
+- **RW (`SELECT`, `UPDATE`)**: `public.products`
 
-- **Full Operational Access (`SELECT`, `INSERT`, `UPDATE`, `DELETE`)**: `public.leads`, `public.orders`, `public.order_items`, `public.lead_interests`, `public.conversation_logs`, `public.messages`
+- **Full Operational Access (`SELECT`, `INSERT`, `UPDATE`, `DELETE`)**: `public.leads`, `public.orders`, `public.order_items`, `public.lead_interests`, `public.conversation_logs`, `public.messages`, `public.system_logs`
 
 - **Forbidden**: DDL operations.
 
