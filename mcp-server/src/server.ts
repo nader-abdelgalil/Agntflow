@@ -9,7 +9,7 @@ import crypto from "crypto";
 import { pool } from "./db.js";
 
 const app = express();
-app.set("trust proxy", 1);
+// app.set("trust proxy", 1);
 app.use(express.json({ limit: "1mb" }));
 
 const MCP_API_KEY = process.env.MCP_API_KEY?.trim();
@@ -66,23 +66,24 @@ function createMcpServer() {
     version: "1.0.0",
   });
 
-// 1. Upsert Lead Tool: Insert a new customer lead or update existing basic info by normalized phone number
+// 1. Upsert Lead Tool: Insert a new customer lead or update existing basic info by clean phone number
     server.registerTool(
         "upsert_lead",
         {
             description: "Insert a new customer lead or update existing basic info by phone number without overwriting active statuses",
             inputSchema: {
-                phone: z.string().min(6).describe("Customer phone number"),
+                phone: z.string().min(10).max(15).describe("Customer phone number"),
                 fullName: z.string().optional().describe("Customer full name"),
-                userName: z.string().optional().describe("Customer username")
+                userName: z.string().optional().describe("Customer username"),
             }
         },
         async ({ phone, fullName, userName }) => {
-            try {
-                const cleanPhone = phone.trim();
-                const cleanFullName = fullName?.trim() ? fullName.trim() : null;
-                const cleanUserName = userName?.trim() ? userName.trim() : null;
+            const cleanPhone = phone.trim();
+            const cleanFullName = fullName?.trim() ? fullName.trim() : null;
+            const cleanUserName = userName?.trim() ? userName.trim() : null;
+            const cleanData = { phone: cleanPhone, fullName: cleanFullName, userName: cleanUserName };
 
+            try {
                 if (!cleanPhone) {
                     throw new Error("Phone number is required");
                 }
@@ -97,20 +98,22 @@ function createMcpServer() {
                     RETURNING id, phone, full_name, user_name, lead_status;
                 `;
                 const res = await pool.query(query, [cleanPhone, cleanFullName, cleanUserName]);
-                return { content: [{ type: "text", text: JSON.stringify(res.rows[0]) }] };
+                return { content: [{ type: "text", text: JSON.stringify(res.rows[0]) }], cleanData };
             } catch (error: any) {
-                return { isError: true, content: [{ type: "text", text: `Error in upsert_lead: ${error.message}` }] };
+                console.error("Error in upsert_lead:", error);
+                return { isError: true, content: [{ type: "text", text: `Error in upsert_lead | phoneNumber: ${cleanData.phone}, fullName: ${cleanData.fullName}, userName: ${cleanData.userName}` }] };
             }
         }
     );
 
-server.registerTool(
+    // 2. Update Lead Info Tool: Safely update lead personal details, secondary phone, email, or delivery address for a verified lead
+    server.registerTool(
         "update_lead_info",
         {
             description: "Update lead personal details, secondary phone, email, or delivery address for a verified lead",
             inputSchema: {
-                leadId: z.number().int().optional().describe("Trusted Lead ID from session context"),
-                phone: z.string().describe("Primary customer phone number"),
+                leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
+                phone: z.string().min(10).max(15).describe("Primary customer phone number"),
                 fullName: z.string().optional().describe("Customer full name"),
                 email: z.string().optional().describe("Customer email address"),
                 secondaryPhone: z.string().optional().describe("Alternative phone number"),
@@ -118,13 +121,15 @@ server.registerTool(
             }
         },
         async ({ leadId, phone, fullName, email, secondaryPhone, deliveryAddress }) => {
+            const cleanLeadId = leadId ? Number(leadId) : null;
+            const cleanPhoneNumber = phone.trim();
+            const cleanFullName = fullName?.trim() ? fullName.trim() : null;
+            const cleanEmail = email?.trim() ? email.trim().toLowerCase() : null;
+            const cleanSecondaryPhone = secondaryPhone?.trim() ? secondaryPhone.trim() : null;
+            const cleanDeliveryAddress = deliveryAddress?.trim() ? deliveryAddress.trim() : null;
+            
             try {
-                const cleanPhoneNumber = phone.trim();
-                const cleanFullName = fullName?.trim() ? fullName.trim() : null;
-                const cleanEmail = email?.trim() ? email.trim().toLowerCase() : null;
-                const cleanSecondaryPhone = secondaryPhone?.trim() ? secondaryPhone.trim() : null;
-                const cleanDeliveryAddress = deliveryAddress?.trim() ? deliveryAddress.trim() : null;
-
+                
                 if (!cleanPhoneNumber) {
                     throw new Error("Phone number is required");
                 }
@@ -146,29 +151,31 @@ server.registerTool(
                     throw new Error("At least one valid field must be provided to update");
                 }
 
-                const whereClause = leadId ? `WHERE phone = $1 AND id = $6` : `WHERE phone = $1`;
-                const params = leadId
-                    ? [cleanPhoneNumber, cleanFullName, cleanEmail, cleanSecondaryPhone, cleanDeliveryAddress, leadId]
-                    : [cleanPhoneNumber, cleanFullName, cleanEmail, cleanSecondaryPhone, cleanDeliveryAddress];
+                const whereClause = `WHERE phone = $1 AND id = $2`;
+                const params = [cleanPhoneNumber, cleanLeadId, cleanFullName, cleanEmail, cleanSecondaryPhone, cleanDeliveryAddress]
 
                 const res = await pool.query(
                     `UPDATE public.leads
-                     SET full_name = COALESCE($2, full_name),
-                         email = COALESCE($3, email),
-                         secondary_phone = COALESCE($4, secondary_phone),
-                         delivery_address = COALESCE($5, delivery_address)
+                     SET full_name = COALESCE($3, full_name),
+                         email = COALESCE($4, email),
+                         secondary_phone = COALESCE($5, secondary_phone),
+                         delivery_address = COALESCE($6, delivery_address)
                      ${whereClause}
                      RETURNING id, phone, full_name, email, secondary_phone, delivery_address, lead_status`,
                     params
                 );
 
                 if (res.rowCount === 0) {
-                    return { isError: true, content: [{ type: "text", text: `Lead not found for phone ${cleanPhoneNumber}` }] };
+                    return { isError: true, content: [{ type: "text", text: `Lead not found for phone: ${cleanPhoneNumber}, leadId: ${cleanLeadId}` }] };
                 }
 
                 return { content: [{ type: "text", text: JSON.stringify({ success: true, lead: res.rows[0] }) }] };
             } catch (error: any) {
-                return { isError: true, content: [{ type: "text", text: `Error in update_lead_info: ${error.message}` }] };
+                console.error("Error in update_lead_info:", error);
+                return { isError: true, 
+                        content: [{ type: "text", text: `Error in update_lead_info 
+                            - phone: ${cleanPhoneNumber}, 
+                            - leadId: ${cleanLeadId}` }] };
             }
         }
     );
@@ -179,8 +186,8 @@ server.registerTool(
         {
             description: "Update lead status for conversational or qualification stages (use trigger_order_placed for ORDER_PLACED and trigger_human_handoff for HUMAN_HANDOFF)",
             inputSchema: {
-                leadId: z.number().int().optional().describe("Trusted Lead ID from session context"),
-                phone: z.string().describe("Customer phone number"),
+                leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
+                phone: z.string().min(10).max(15).describe("Customer phone number"),
                 status: z.enum([
                     'BOT_ACTIVE', 'NEW', 'TEMPLATE_SENT', 'IN_CONVERSATION',
                     'QUALIFIED', 'DISQUALIFIED'
@@ -189,23 +196,28 @@ server.registerTool(
         },
         async ({ leadId, phone, status }) => {
             try {
+                const cleanLeadId = leadId ? Number(leadId) : null;
                 const cleanPhone = phone.trim();
+
                 if (!cleanPhone) {
                     throw new Error("Phone number is required");
                 }
+                
+                const cleanStatus = status.trim();
 
-                const whereClause = leadId ? `WHERE phone = $1 AND id = $3` : `WHERE phone = $1`;
-                const params = leadId ? [cleanPhone, status, leadId] : [cleanPhone, status];
+                const whereClause = `WHERE phone = $1 AND id = $2`;
+                const params = [cleanPhone, cleanLeadId, cleanStatus];
+                const protectedStatus = ['HUMAN_HANDOFF', 'ORDER_PLACED'];
 
-                // Prevent overriding HUMAN_HANDOFF back to bot statuses automatically
+                // Prevent overriding protectedStatus back to bot statuses automatically
                 const handoffGuard =
-                    status !== 'DISQUALIFIED'
-                        ? ` AND lead_status <> 'HUMAN_HANDOFF'::lead_status_enum`
-                        : ``;
+                    (cleanStatus === protectedStatus[0] || cleanStatus === protectedStatus[1])
+                    ? `AND lead_status <> 'HUMAN_HANDOFF'::lead_status_enum AND lead_status <> 'ORDER_PLACED'::lead_status_enum`
+                    : ``;
 
                 const res = await pool.query(
                     `UPDATE public.leads
-                     SET lead_status = $2::lead_status_enum
+                     SET lead_status = $3::lead_status_enum
                      ${whereClause}${handoffGuard}
                      RETURNING id, phone, lead_status`,
                     params
@@ -216,7 +228,7 @@ server.registerTool(
                         isError: true,
                         content: [{
                             type: "text",
-                            text: `Lead not updated for phone ${cleanPhone} (either not found or currently locked in HUMAN_HANDOFF)`
+                            text: `Lead not updated for phone ${cleanPhone}, LeadId ${cleanLeadId}, and Status ${cleanStatus}.`
                         }]
                     };
                 }
@@ -228,25 +240,28 @@ server.registerTool(
         }
     );
 
-// 4. Get Lead Tool: Query lead profile and current status scoped to the session lead when available
+    // 4. Get Lead Tool: Query lead profile and current status scoped to the session lead when available
     server.registerTool(
         "get_lead",
         {
             description: "Query lead details, profile, and current status for the current customer",
             inputSchema: {
-                leadId: z.number().int().optional().describe("Trusted Lead ID from session context"),
-                phone: z.string().describe("Customer phone number")
+                leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
+                phone: z.string().min(10).max(15).describe("Customer phone number")
             }
         },
+
         async ({ leadId, phone }) => {
-            try {
-                const cleanPhone = phone.trim();
-                if (!cleanPhone) {
-                    throw new Error("Phone number is required");
+            const cleanLeadId = Number(leadId);
+            const cleanPhone = phone.trim();
+                if (!cleanPhone && !cleanLeadId) {
+                    throw new Error("Phone number and Lead ID are required");
                 }
 
-                const whereClause = leadId ? `WHERE phone = $1 AND id = $2` : `WHERE phone = $1`;
-                const params = leadId ? [cleanPhone, leadId] : [cleanPhone];
+            try {
+
+                const whereClause = `WHERE phone = $1 AND id = $2`;
+                const params = [cleanPhone, cleanLeadId];
 
                 const res = await pool.query(
                     `SELECT id, phone, full_name, user_name, secondary_phone, lead_status, delivery_address
@@ -262,77 +277,98 @@ server.registerTool(
 
                 return { content: [{ type: "text", text: JSON.stringify({ found: true, lead: res.rows[0] }) }] };
             } catch (error: any) {
-                return { isError: true, content: [{ type: "text", text: `Error in get_lead: ${error.message}` }] };
+                console.error("Error in get_lead:", error);
+                return { isError: true,
+                         content: [{ 
+                                    type: "text", 
+                                    text: `Error in get_lead: Lead ID: ${cleanLeadId} and Phone: ${cleanPhone}` }] };
             }
         }
     );
 
-// 5. Search Products Tool: Search available catalog items by name, SKU, or category safely
+    // 5. Search Products Tool: Search available catalog items by name, SKU, or category safely
     server.registerTool(
-        "search_products",
-        {
-            description: "Search available product catalog by name, SKU, or category and check stock availability",
-            inputSchema: {
-                query: z.string().describe("Search term (product name, category, or SKU)")
-            }
-        },
-        async ({ query }) => {
-            try {
-                const trimmed = query.trim();
-                if (!trimmed) {
-                    const allAvailable = await pool.query(
-                        `SELECT product_id, sku, name, price, description, category, stock_quantity, is_available
-                         FROM public.products
-                         WHERE is_available = TRUE AND stock_quantity > 0
-                         ORDER BY product_id ASC
-                         LIMIT 20`
-                    );
-                    return { content: [{ type: "text", text: JSON.stringify(allAvailable.rows) }] };
-                }
-
-                const escaped = trimmed.replace(/[\\%_]/g, "\\$&");
-                const pattern = `%${escaped}%`;
-
-                const res = await pool.query(
-                    `SELECT product_id, sku, name, price, description, category, stock_quantity, is_available
-                     FROM public.products
-                     WHERE is_available = TRUE
-                       AND (name ILIKE $1 ESCAPE '\\' OR category ILIKE $1 ESCAPE '\\' OR sku ILIKE $1 ESCAPE '\\')
-                     ORDER BY (stock_quantity > 0) DESC, product_id ASC
-                     LIMIT 20`,
-                    [pattern]
-                );
-
-                return { content: [{ type: "text", text: JSON.stringify(res.rows) }] };
-            } catch (error: any) {
-                return { isError: true, content: [{ type: "text", text: `Database error in search_products: ${error.message}` }] };
-            }
+    "search_products",
+    {
+        description: "Search available product catalog by name, SKU, or category and check stock availability",
+        inputSchema: {
+        leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
+        query: z.string().optional().describe("Search term (product name, category, or SKU) if provided; returns all available products if empty")
         }
+    },
+    async ({ leadId, query }) => {
+        const cleanLeadId = Number(leadId);
+        const trimmedQuery = query?.trim() ?? "";
+        const escapedQuery = `%${trimmedQuery.replace(/[\\%_[){;&%|`]/g, "\\$&")}%`;
+        const pattern = `%${escapedQuery}%`;
+
+        try {
+        
+        if (pattern === "") {
+            const allAvailable = await pool.query(
+            `SELECT product_id, sku, name, price, description, category, stock_quantity, is_available
+            FROM public.products
+            WHERE is_available = TRUE AND stock_quantity > 0
+            ORDER BY product_id ASC
+            LIMIT 20`
+            );
+            return {
+            content: [{ type: "text", text: JSON.stringify(allAvailable.rows) }]
+            };
+        }
+        
+        else {
+
+        const res = await pool.query(
+            `SELECT product_id, sku, name, price, description, category, stock_quantity, is_available
+            FROM public.products
+            WHERE is_available = TRUE AND stock_quantity > 0
+            AND (name ILIKE $1 ESCAPE '\\' OR category ILIKE $1 ESCAPE '\\' OR sku ILIKE $1 ESCAPE '\\')
+            ORDER BY (stock_quantity > 0) DESC, product_id ASC
+            LIMIT 20`,
+            [pattern]
+        );
+
+        return {
+            content: [{ type: "text", text: JSON.stringify(res.rows) }]
+        };
+        }
+        } catch (error: any) {
+            console.error("Database error in search_products:", error);
+            return { isError: true, content: [{ type: "text", text: `Database error in search_products: leadId ${cleanLeadId}, query ${pattern}` }] 
+            };
+        }
+    }
     );
 
-// 6. Manage Lead Interest Tool: Safely link a customer lead with an available product they showed interest in
+    // 6. Manage Lead Interest Tool: Safely link a customer lead with an available product they showed interest in
     server.registerTool(
         "manage_lead_interest",
         {
             description: "Link a customer lead with an available product they expressed interest in",
             inputSchema: {
-                leadId: z.number().int().positive().describe("Internal database ID of the lead"),
-                productId: z.number().int().positive().describe("Internal database ID of the product")
+                leadId: z.number().int().min(1).describe("Internal database ID of the lead"),
+                phone: z.string().min(10).max(15).describe("Primary customer phone number"),
+                productId: z.number().int().min(1).describe("Internal database ID of the product")
             }
         },
-        async ({ leadId, productId }) => {
+        
+        async ({ leadId, phone, productId }) => {
+            const cleanPhone = phone.trim();
+            const cleanLeadId = Number(leadId);
+            const cleanProductId = Number(productId);
             try {
                 const [leadCheck, prodCheck] = await Promise.all([
-                    pool.query(`SELECT id FROM public.leads WHERE id = $1`, [leadId]),
-                    pool.query(`SELECT product_id, name, is_available FROM public.products WHERE product_id = $1`, [productId])
+                    pool.query(`SELECT id FROM public.leads WHERE id = $1 AND phone = $2`, [cleanLeadId, cleanPhone]),
+                    pool.query(`SELECT product_id, name, is_available FROM public.products WHERE product_id = $1`, [cleanProductId])
                 ]);
 
                 if (leadCheck.rowCount === 0) {
-                    return { isError: true, content: [{ type: "text", text: `Lead ID ${leadId} not found` }] };
+                    return { isError: true, content: [{ type: "text", text: `Lead ID: ${cleanLeadId}, Phone: ${cleanPhone} are not found` }] };
                 }
 
                 if (prodCheck.rowCount === 0 || !prodCheck.rows[0].is_available) {
-                    return { isError: true, content: [{ type: "text", text: `Product ID ${productId} is not available or does not exist` }] };
+                    return { isError: true, content: [{ type: "text", text: `Product ID: ${cleanProductId} is not available or does not exist` }] };
                 }
 
                 const res = await pool.query(
@@ -340,46 +376,49 @@ server.registerTool(
                      VALUES ($1, $2)
                      ON CONFLICT DO NOTHING
                      RETURNING lead_id, product_id, created_at`,
-                    [leadId, productId]
+                    [cleanLeadId, cleanProductId]
                 );
 
                 return {
                     content: [{
                         type: "text",
                         text: JSON.stringify(
-                            res.rows[0] || { status: "already_recorded", leadId, productId }
+                            res.rows[0] || { status: "already_recorded", leadId: cleanLeadId, productId: cleanProductId }
                         )
                     }]
                 };
             } catch (error: any) {
-                return { isError: true, content: [{ type: "text", text: `Error in manage_lead_interest: ${error.message}` }] };
+                console.error("Error in manage_lead_interest:", error);
+                return { isError: true, content: [{ type: "text", text: `Error in manage_lead_interest` }] };
             }
         }
     );
 
-// 7. Trigger Order Placed Tool: Create a confirmed order transaction, insert line items, deduct stock, update lead status, and log audit event
+    // 7. Trigger Order Placed Tool: Create a confirmed order transaction, insert line items, deduct stock, update lead status, and log audit event
     server.registerTool(
         "trigger_order_placed",
         {
             description: "Create a confirmed order transaction, insert line items, deduct stock, update lead status to ORDER_PLACED, and log ORDER_PLACED",
             inputSchema: {
-                leadId: z.number().int().positive().optional().describe("Trusted Lead ID from session context"),
-                phone: z.string().describe("Customer phone number"),
+                leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
+                phone: z.string().min(10).max(15).describe("Customer phone number"),
                 deliveryAddress: z.string().min(8).describe("Detailed shipping/delivery address (governorate, area, street, building/landmark)"),
                 items: z.array(z.object({
-                    productId: z.number().int().positive().describe("Product ID from catalog"),
+                    productId: z.number().int().min(1).describe("Product ID from catalog"),
                     quantity: z.number().int().min(1).max(100).describe("Quantity ordered")
                 })).min(1).describe("List of ordered items and quantities")
             }
         },
-        async ({ leadId: sessionLeadId, phone, deliveryAddress, items }) => {
+        async ({ leadId, phone, deliveryAddress, items }) => {
             const client = await pool.connect();
             try {
                 await client.query('BEGIN');
 
                 // a. Validate lead existence and required customer profile fields
+                const cleanLeadId = leadId ? Number(leadId) : null;
                 const cleanPhone = phone.trim();
                 const trimmedAddress = deliveryAddress.trim();
+
                 if (!cleanPhone) {
                     throw new Error("Customer phone number is required before placing an order.");
                 }
@@ -387,20 +426,19 @@ server.registerTool(
                     throw new Error("Detailed delivery address is required before placing an order.");
                 }
 
-                const leadSql = sessionLeadId
-                    ? `SELECT id, full_name FROM public.leads WHERE phone = $1 AND id = $2 FOR UPDATE`
-                    : `SELECT id, full_name FROM public.leads WHERE phone = $1 FOR UPDATE`;
-                const leadParams = sessionLeadId ? [cleanPhone, sessionLeadId] : [cleanPhone];
+                const WhereClause = `WHERE phone = $1 AND id = $2`;
+                const params = [cleanPhone, cleanLeadId];
 
-                const leadRes = await client.query(leadSql, leadParams);
+                const leadSql = `SELECT id, full_name FROM public.leads ${WhereClause} FOR UPDATE`;
+                
+                const leadRes = await client.query(leadSql, params);
                 if (leadRes.rowCount === 0) {
-                    throw new Error(`Lead not found for phone ${cleanPhone}`);
+                    throw new Error(`Lead not found for phone: ${cleanPhone}, leadId: ${cleanLeadId}`);
                 }
                 const lead = leadRes.rows[0];
                 if (!lead.full_name || lead.full_name.trim().split(/\s+/).length < 2) {
                     throw new Error("Customer full name (first and last name) must be saved via update_lead_info before placing an order.");
                 }
-                const leadId = lead.id;
 
                 // Deduplicate/merge quantities by productId and lock in deterministic ID order to prevent deadlocks
                 const mergedMap = new Map<number, number>();
@@ -442,7 +480,7 @@ server.registerTool(
                     `INSERT INTO public.orders (lead_id, status, total_amount, shipping_address)
                      VALUES ($1, 'PENDING'::order_status_enum, $2, $3)
                      RETURNING order_id, status, total_amount, created_at`,
-                    [leadId, totalAmount, trimmedAddress]
+                    [cleanLeadId, totalAmount, trimmedAddress]
                 );
                 const order = orderRes.rows[0];
 
@@ -459,8 +497,8 @@ server.registerTool(
                 await client.query(
                     `UPDATE public.leads
                      SET lead_status = 'ORDER_PLACED'::lead_status_enum, delivery_address = $2
-                     WHERE id = $1 AND phone = $3`,
-                    [leadId, trimmedAddress, cleanPhone]
+                     WHERE id = $1 AND phone = $3 AND lead_status <> 'HUMAN_HANDOFF'::lead_status_enum`,
+                    [cleanLeadId, trimmedAddress, cleanPhone]
                 );
 
                 // g. Deterministically log ORDER_PLACED inside the same transaction
@@ -469,9 +507,9 @@ server.registerTool(
                     .join(", ");
                 await client.query(
                     `INSERT INTO public.conversation_logs (lead_id, sender, message_content, intent_detected)
-                     VALUES ($1, 'BOT', $2, 'ORDER_PLACED')`,
+                     VALUES ($1, 'BOT'::log_sender_enum, $2, 'ORDER_PLACED')`,
                     [
-                        leadId,
+                        `Lead ID: ${cleanLeadId}`,
                         `Order #${order.order_id} placed. Items: ${itemsSummary}. Subtotal: ${totalAmount} EGP. Address: ${trimmedAddress}`
                     ]
                 );
@@ -492,14 +530,14 @@ server.registerTool(
         }
     );
 
-// 8. Get Lead Orders Tool: Fetch order history and line items scoped to verified leadId + phone
+    // 8. Get Lead Orders Tool: Fetch order history and line items scoped to verified leadId + phone
     server.registerTool(
         "get_lead_orders",
         {
             description: "Fetch order history and line items for a verified customer lead",
             inputSchema: {
-                leadId: z.number().int().positive().describe("The internal database ID of the lead"),
-                phone: z.string().optional().describe("Customer phone number for ownership verification")
+                leadId: z.number().int().min(1).describe("The internal database ID of the lead"),
+                phone: z.string().min(10).max(15).describe("Customer phone number for ownership verification")
             }
         },
         async ({ leadId, phone }) => {
@@ -513,7 +551,7 @@ server.registerTool(
 
                 const res = await pool.query(
                     `SELECT 
-                        o.order_id, o.status, o.total_amount, o.shipping_address, o.created_at,
+                        o.lead_id, o.order_id, o.status, o.total_amount, o.shipping_address, o.created_at,
                         COALESCE(
                             json_agg(
                                 json_build_object(
@@ -530,7 +568,7 @@ server.registerTool(
                      LEFT JOIN public.order_items oi ON o.order_id = oi.order_id
                      LEFT JOIN public.products p ON oi.product_id = p.product_id
                      ${whereClause}
-                     GROUP BY o.order_id
+                     GROUP BY o.order_id, o.lead_id, o.status, o.total_amount, o.shipping_address, o.created_at
                      ORDER BY o.created_at DESC, o.order_id DESC
                      LIMIT 20`,
                     params
@@ -543,16 +581,16 @@ server.registerTool(
         }
     );
 
-// 9. Trigger Order Canceled Tool: Cancel a pending/confirmed order, restore stock quantities, and update status to CANCELLED
+    // 9. Trigger Order Canceled Tool: Cancel a pending/confirmed order, restore stock quantities, and update status to CANCELLED
     server.registerTool(
         "trigger_order_canceled",
         {
             description: "Cancel a PENDING or CONFIRMED order only, restore stock quantities, and update status to CANCELLED. Never use for PROCESSING, DELIVERED, or CANCELLED orders.",
             inputSchema: {
-                leadId: z.number().int().positive().describe("The trusted Lead ID from [Trusted Session Context]"),
-                orderId: z.number().int().positive().describe("The order ID to cancel"),
+                leadId: z.number().int().min(1).describe("The trusted Lead ID from [Trusted Session Context]"),
+                orderId: z.number().int().min(1).describe("The order ID to cancel"),
                 reason: z.string().min(3).describe("Reason for cancellation"),
-                phone: z.string().optional().describe("Customer phone number for ownership verification")
+                phone: z.string().min(10).max(15).describe("Customer phone number for ownership verification")
 
             }
         },
@@ -562,8 +600,8 @@ server.registerTool(
                 const cleanPhone = phone?.trim() ? phone.trim() : null;
 
                 const whereClause = cleanPhone
-                    ? `WHERE o.lead_id = $1 AND l.phone = $2`
-                    : `WHERE o.lead_id = $1`;
+                    ? `WHERE id = $1 AND phone = $2`
+                    : `WHERE id = $1`;
                 const params = cleanPhone ? [leadId, cleanPhone] : [leadId];
 
                 const cleanReason = reason.trim();
@@ -574,12 +612,20 @@ server.registerTool(
                 await client.query('BEGIN');
 
                 const orderRes = await client.query(
-                    `SELECT order_id, lead_id, status FROM public.orders WHERE order_id = $1 AND lead_id = $2 FOR UPDATE`,
-                    [orderId, leadId]
+                    `SELECT o.order_id, o.lead_id, o.status
+                    FROM public.orders o
+                    JOIN public.leads l ON l.id = o.lead_id
+                    WHERE o.order_id = $1
+                        AND o.lead_id = $2
+                        AND ($3::text IS NULL OR l.phone = $3)
+                    FOR UPDATE OF o`,
+                    [orderId, leadId, cleanPhone]
                 );
+
                 if (orderRes.rowCount === 0) {
-                    throw new Error(`Order ID ${orderId} not found for this customer`);
+                    throw new Error(`Order ID ${orderId} not found for this customer or phone mismatch`);
                 }
+
                 const order = orderRes.rows[0];
                 if (order.status !== 'PENDING' && order.status !== 'CONFIRMED') {
                     throw new Error(`Cannot automatically cancel order #${orderId} because its status is ${order.status}. Only PENDING or CONFIRMED orders can be canceled automatically; escalate PROCESSING orders via trigger_human_handoff.`);
@@ -620,13 +666,13 @@ server.registerTool(
                     `UPDATE public.leads
                      SET lead_status = 'IN_CONVERSATION'::lead_status_enum
                       ${whereClause} AND lead_status <> 'HUMAN_HANDOFF'::lead_status_enum`,
-                    [order.lead_id, params]
+                    params
                 );
 
                 // Automatically record audit log inside the same transaction
                 await client.query(
                     `INSERT INTO public.conversation_logs (lead_id, sender, message_content, intent_detected)
-                     VALUES ($1, 'BOT', $2, 'ORDER_CANCELED')`,
+                     VALUES ($1, 'BOT'::log_sender_enum, $2, 'ORDER_CANCELED')`,
                     [order.lead_id, `Order #${orderId} canceled. Reason: ${cleanReason}`]
                 );
 
@@ -641,20 +687,21 @@ server.registerTool(
         }
     );
 
-// 10. Trigger Human Handoff Tool: Atomically escalate lead to HUMAN_HANDOFF and record audit trail
+    // 10. Trigger Human Handoff Tool: Atomically escalate lead to HUMAN_HANDOFF and record audit trail
     server.registerTool(
         "trigger_human_handoff",
         {
             description: "Escalate conversation, set lead status to HUMAN_HANDOFF, and record escalation reason in conversation logs",
             inputSchema: {
-                leadId: z.number().int().positive().optional().describe("Trusted Lead ID from session context"),
-                phone: z.string().describe("Customer phone number"),
+                leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
+                phone: z.string().min(10).max(15).describe("Customer phone number"),
                 reason: z.string().min(3).describe("Detailed reason and context for escalating to human support")
             }
         },
-        async ({ leadId: sessionLeadId, phone, reason }) => {
+        async ({ leadId, phone, reason }) => {
             const client = await pool.connect();
             try {
+                const cleanLeadId = leadId ? Number(leadId) : null;
                 const cleanPhone = phone.trim();
                 const cleanReason = reason.trim();
 
@@ -667,8 +714,8 @@ server.registerTool(
 
                 await client.query('BEGIN');
 
-                const whereClause = sessionLeadId ? `WHERE phone = $1 AND id = $2` : `WHERE phone = $1`;
-                const params = sessionLeadId ? [cleanPhone, sessionLeadId] : [cleanPhone];
+                const whereClause = `WHERE phone = $1 AND id = $2`;
+                const params = [cleanPhone, cleanLeadId];
 
                 const res = await client.query(
                     `UPDATE public.leads
@@ -686,7 +733,7 @@ server.registerTool(
 
                 await client.query(
                     `INSERT INTO public.conversation_logs (lead_id, sender, message_content, intent_detected)
-                     VALUES ($1, 'BOT', $2, 'HUMAN_HANDOFF')`,
+                     VALUES ($1, 'BOT'::log_sender_enum, $2, 'HUMAN_HANDOFF')`,
                     [lead.id, `Escalated to human support. Reason: ${cleanReason}`]
                 );
 
@@ -706,20 +753,19 @@ server.registerTool(
         }
     );
 
-// 11. Log Interaction Tool: Save a BOT conversation message log with strict guardrails against spoofed system events
+    // 11. Log Interaction Tool: Save a BOT conversation message log with strict guardrails against spoofed system events
     server.registerTool(
         "log_interaction",
         {
             description: "Save a BOT conversation message log to history (reserved system intents ORDER_PLACED, ORDER_CANCELED, and HUMAN_HANDOFF are logged automatically by their dedicated tools)",
             inputSchema: {
-                leadId: z.number().int().positive().describe("Trusted internal database ID of the lead"),
-                phone: z.string().optional().describe("Customer phone number for ownership verification"),
-                sender: z.enum(['BOT']).default('BOT').describe("Author role (restricted to BOT for AI agent calls)"),
+                leadId: z.number().int().min(1).describe("Trusted internal database ID of the lead"),
+                phone: z.string().min(10).max(15).describe("Customer phone number for ownership verification"),
                 messageContent: z.string().min(1).max(4000).describe("Text content of the message"),
                 intentDetected: z.string().max(100).optional().describe("Classified conversational intent of the message")
             }
         },
-        async ({ leadId, phone, sender, messageContent, intentDetected }) => {
+        async ({ leadId, phone, messageContent, intentDetected }) => {
             try {
                 const cleanMessage = messageContent.trim();
                 if (!cleanMessage) {
@@ -737,11 +783,6 @@ server.registerTool(
                     'ORDER_CANCELED',
                     'HUMAN_HANDOFF'
                 ]);
-                if (normalizedIntent && RESERVED_SYSTEM_INTENTS.has(normalizedIntent)) {
-                    throw new Error(
-                        `Intent '${normalizedIntent}' is reserved and automatically logged by its dedicated tool. Do not log it manually via log_interaction.`
-                    );
-                }
 
                 // Verify lead exists (and matches phone when provided)
                 const leadCheck = cleanPhone
@@ -751,14 +792,22 @@ server.registerTool(
                 if (leadCheck.rowCount === 0) {
                     throw new Error(`Lead ID ${leadId} not found or does not match session phone.`);
                 }
+                
 
+                if (normalizedIntent && RESERVED_SYSTEM_INTENTS.has(normalizedIntent)) {
+                    throw new Error(
+                        `Intent '${normalizedIntent}' is reserved and automatically logged by its dedicated tool. Do not log it manually via log_interaction.`
+                    );
+                }
+
+                const effectiveSender: 'BOT' = 'BOT';
                 const res = await pool.query(
                     `INSERT INTO public.conversation_logs (lead_id, sender, message_content, intent_detected)
-                     VALUES ($1, $2::log_sender_enum, $3, $4)
-                     RETURNING log_id, created_at`,
-                    [leadId, sender, cleanMessage, normalizedIntent]
+                    VALUES ($1, $2::log_sender_enum, $3, $4)
+                    RETURNING log_id, created_at`,
+                    [leadId, effectiveSender, cleanMessage, normalizedIntent]
                 );
-
+                    
                 return { content: [{ type: "text", text: JSON.stringify(res.rows[0]) }] };
             } catch (error: any) {
                 return { isError: true, content: [{ type: "text", text: `Error in log_interaction: ${error.message}` }] };
@@ -766,13 +815,13 @@ server.registerTool(
         }
     );
 
-// 12. Get Conversation History Tool: Retrieve recent chronological conversation messages scoped to verified lead
+    // 12. Get Conversation History Tool: Retrieve recent chronological conversation messages scoped to verified lead
     server.registerTool(
         "get_conversation_history",
         {
             description: "Retrieve recent chronological conversation messages for context",
             inputSchema: {
-                leadId: z.number().int().positive().describe("Trusted internal database ID of the lead"),
+                leadId: z.number().int().min(1).describe("Trusted internal database ID of the lead"),
                 phone: z.string().optional().describe("Customer phone number for ownership verification"),
                 limit: z.number().int().min(1).max(50).default(15).describe("Number of recent messages to fetch")
             }
@@ -889,7 +938,7 @@ app.get("/health", (_req: Request, res: Response) => {
     res.status(200).json({ status: "ok", service: "mcp-server-native" });
 });
 
-const rawPort = process.env.PORT || process.env.MCP_SERVER_PORT || "3000";
+const rawPort = process.env.PORT || process.env.MCP_SERVER_PORT || "3001";
 const PORT = Number(rawPort);
 if (!Number.isInteger(PORT) || PORT <= 0 || PORT > 65535) {
     throw new Error(`Invalid MCP server port: ${rawPort}`);
