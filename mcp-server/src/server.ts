@@ -15,74 +15,63 @@ app.use(express.json({ limit: "1mb" }));
 const MCP_API_KEY = process.env.MCP_API_KEY?.trim();
 
 const extractApiKey = (req: Request): string | undefined => {
-  const headerKey = req.headers["x-mcp-api-key"];
-  if (typeof headerKey === "string" && headerKey.trim().length > 0) {
-    return headerKey.trim();
-}
+    const headerKey = req.headers["x-mcp-api-key"];
+    if (typeof headerKey === "string" && headerKey.trim().length > 0) {
+        return headerKey.trim();
+    }
 
-const authHeader = req.headers["authorization"];
-if (typeof authHeader === "string") {
-  const matchAuth = authHeader.match(/^Bearer\s+(\S+)$/i);
-  const token = matchAuth?.[1]?.trim();
-  if (token) {
-    return token;
-  }
-}
+    const authHeader = req.headers["authorization"];
+    if (typeof authHeader === "string" && authHeader.trim().length > 0) {
+        const matchAuth = authHeader.match(/^Bearer\s+(\S+)$/i);
+        const token = matchAuth?.[1]?.trim();
+        if (token) {
+            return token;
+        }
+    }
 
-  return undefined;
+    return undefined;
 };
 
 // 1. Middleware to authenticate incoming requests using the MCP API Key
 const authenticateMCP = (req: Request, res: Response, next: NextFunction): void => {
-  if (req.path === "/health") {
-    return next();
-  }
-
-
-const extractApiKey = (req: Request): string | undefined => {
-  const headerKey = req.headers["x-mcp-api-key"];
-  if (typeof headerKey === "string" && headerKey.trim().length > 0) {
-    return headerKey.trim();
-  }
-
-  const authHeader = req.headers["authorization"];
-  if (typeof authHeader === "string") {
-    const match = authHeader.match(/^Bearer\s+(\S+)$/i);
-    if (match) {
-      return match[1];
+    if (req.path === "/health") {
+        return next();
     }
-  }
 
-  return undefined;
+    if (!MCP_API_KEY) {
+        res.status(500).json({ error: "Server Security Error: MCP_API_KEY is not configured." });
+        return;
+    }
+
+    const providedKey = extractApiKey(req);
+    if (!providedKey) {
+        res.status(401).json({ error: "Unauthorized: Missing MCP API Key." });
+        return;
+    }
+
+    const expectedHash = crypto.createHash("sha256").update(MCP_API_KEY, "utf8").digest();
+    const providedHash = crypto.createHash("sha256").update(providedKey, "utf8").digest();
+
+    if (!crypto.timingSafeEqual(expectedHash, providedHash)) {
+        res.status(401).json({ error: "Unauthorized: Invalid MCP API Key." });
+        return;
+    }
+
+    next();
 };
 
-  if (!MCP_API_KEY) {
-    res.status(500).json({ error: "Server Security Error: MCP_API_KEY is not configured." });
-    return;
-  }
+app.use(authenticateMCP);
 
-  const providedKey = extractApiKey(req);
-  if (!providedKey) {
-    res.status(401).json({ error: "Unauthorized: Missing MCP API Key." });
-    return;
-  }
+app.get("/health", (_req, res) => {
+    res.status(200).json({ ok: true });
+});
 
-  const expectedHash = crypto.createHash("sha256").update(MCP_API_KEY, "utf8").digest();
-  const providedHash = crypto.createHash("sha256").update(providedKey, "utf8").digest();
-
-  if (!crypto.timingSafeEqual(expectedHash, providedHash)) {
-    res.status(401).json({ error: "Unauthorized: Invalid MCP API Key." });
-    return;
-  }
-
-  next();
-};
 
 function createMcpServer() {
-  const server = new McpServer({
-    name: "PM-Store-Tools",
-    version: "1.0.0",
-  });
+    const server = new McpServer({
+        name: "PM-Store-Tools",
+        version: "1.0.0",
+    });
 
 // 1. Upsert Lead Tool: Insert a new customer lead or update existing basic info by clean phone number
     server.registerTool(
@@ -96,16 +85,18 @@ function createMcpServer() {
             }
         },
         async ({ phone, fullName, userName }) => {
-            const cleanPhone = phone.trim();
-            const cleanFullName = fullName?.trim() ? fullName.trim() : null;
-            const cleanUserName = userName?.trim() ? userName.trim() : null;
-            const cleanData = { phone: cleanPhone, fullName: cleanFullName, userName: cleanUserName };
+            const cleanPhone = phone ? phone.trim() : null;
+            const cleanFullName = fullName ? fullName.trim() : null;
+            const cleanUserName = userName ? userName.trim() : null;
+
+            if (!cleanPhone) {
+                return {
+                    isError: true, 
+                    content: [{ type: "text", text: "Phone number is required for upsert_lead." }]
+                };
+            }
 
             try {
-                if (!cleanPhone) {
-                    throw new Error("Phone number is required");
-                }
-
                 const query = `
                     INSERT INTO public.leads (phone, full_name, user_name, lead_status)
                     VALUES ($1, $2, $3, 'BOT_ACTIVE'::lead_status_enum)
@@ -115,11 +106,17 @@ function createMcpServer() {
                         user_name = COALESCE($3, public.leads.user_name)
                     RETURNING id, phone, full_name, user_name, lead_status;
                 `;
+
                 const res = await pool.query(query, [cleanPhone, cleanFullName, cleanUserName]);
-                return { content: [{ type: "text", text: JSON.stringify(res.rows[0]) }], cleanData };
-            } catch (error: any) {
+
+                return { content: [{ type: "text", text: JSON.stringify(res.rows[0]) }] };
+
+            } catch (error: unknown) {
                 console.error("Error in upsert_lead:", error);
-                return { isError: true, content: [{ type: "text", text: `Error in upsert_lead | phoneNumber: ${cleanData.phone}, fullName: ${cleanData.fullName}, userName: ${cleanData.userName}` }] };
+                return {
+                    isError: true,
+                    content: [{ type: "text", text: `Error in upsert_lead | phoneNumber: ${cleanPhone}, fullName: ${cleanFullName}, userName: ${cleanUserName}` }]
+                };
             }
         }
     );
@@ -140,18 +137,22 @@ function createMcpServer() {
         },
         async ({ leadId, phone, fullName, email, secondaryPhone, deliveryAddress }) => {
             const cleanLeadId = leadId ? Number(leadId) : null;
-            const cleanPhoneNumber = phone.trim();
-            const cleanFullName = fullName?.trim() ? fullName.trim() : null;
-            const cleanEmail = email?.trim() ? email.trim().toLowerCase() : null;
-            const cleanSecondaryPhone = secondaryPhone?.trim() ? secondaryPhone.trim() : null;
-            const cleanDeliveryAddress = deliveryAddress?.trim() ? deliveryAddress.trim() : null;
+            const cleanPhoneNumber = phone ? phone.trim() : null;
             
+            if (!cleanPhoneNumber || !cleanLeadId) {
+                return {
+                    isError: true, 
+                    content: [{ type: "text", text: "Phone number and lead ID are required for update_lead_info." }]
+                };
+            }
+
+            const cleanFullName = fullName ? fullName.trim() : null;
+            const cleanEmail = email ? email.trim().toLowerCase() : null;
+            const cleanSecondaryPhone = secondaryPhone ? secondaryPhone.trim() : null;
+            const cleanDeliveryAddress = deliveryAddress ? deliveryAddress.trim() : null;
+
             try {
                 
-                if (!cleanPhoneNumber) {
-                    throw new Error("Phone number is required");
-                }
-
                 if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
                     throw new Error("Invalid email format");
                 }
@@ -184,16 +185,20 @@ function createMcpServer() {
                 );
 
                 if (res.rowCount === 0) {
-                    return { isError: true, content: [{ type: "text", text: `Lead not found for phone: ${cleanPhoneNumber}, leadId: ${cleanLeadId}` }] };
+                    return { 
+                        isError: true, 
+                        content: [{ type: "text", text: `Lead not found for phone: ${cleanPhoneNumber}, leadId: ${cleanLeadId}` }] 
+                    };
                 }
 
                 return { content: [{ type: "text", text: JSON.stringify({ success: true, lead: res.rows[0] }) }] };
-            } catch (error: any) {
+
+            } catch (error: unknown) {
                 console.error("Error in update_lead_info:", error);
-                return { isError: true, 
-                        content: [{ type: "text", text: `Error in update_lead_info 
-                            - phone: ${cleanPhoneNumber}, 
-                            - leadId: ${cleanLeadId}` }] };
+                return { 
+                    isError: true, 
+                    content: [{ type: "text", text: `Error in update_lead_info | Phone Number: ${cleanPhoneNumber}, Lead ID: ${cleanLeadId}`}] 
+                };
             }
         }
     );
@@ -213,25 +218,27 @@ function createMcpServer() {
             }
         },
         async ({ leadId, phone, status }) => {
-            try {
-                const cleanLeadId = leadId ? Number(leadId) : null;
-                const cleanPhone = phone.trim();
+            const cleanLeadId = leadId ? Number(leadId) : null; 
+            const cleanPhone = phone ? phone.trim() : null;
+            const cleanStatus = status ? status : null;
 
-                if (!cleanPhone) {
-                    throw new Error("Phone number is required");
+            if (!cleanPhone || !cleanLeadId || !cleanStatus) {
+                return {
+                    isError: true,
+                    content: [{ 
+                        type: "text", 
+                        text: "Phone number, lead ID, and status are required for update_lead_status." 
+                    }]
                 }
-                
-                const cleanStatus = status.trim();
+            }
 
+            try {
                 const whereClause = `WHERE phone = $1 AND id = $2`;
                 const params = [cleanPhone, cleanLeadId, cleanStatus];
-                const protectedStatus = ['HUMAN_HANDOFF', 'ORDER_PLACED'];
+
 
                 // Prevent overriding protectedStatus back to bot statuses automatically
-                const handoffGuard =
-                    (cleanStatus === protectedStatus[0] || cleanStatus === protectedStatus[1])
-                    ? `AND lead_status <> 'HUMAN_HANDOFF'::lead_status_enum AND lead_status <> 'ORDER_PLACED'::lead_status_enum`
-                    : ``;
+                const handoffGuard = `AND lead_status <> 'HUMAN_HANDOFF'::lead_status_enum AND lead_status <> 'ORDER_PLACED'::lead_status_enum`
 
                 const res = await pool.query(
                     `UPDATE public.leads
@@ -246,18 +253,27 @@ function createMcpServer() {
                         isError: true,
                         content: [{
                             type: "text",
-                            text: `Lead not updated for phone ${cleanPhone}, LeadId ${cleanLeadId}, and Status ${cleanStatus}.`
+                            text: `Lead not updated for Phone ${cleanPhone}, Lead ID ${cleanLeadId}, and Status ${cleanStatus}.`
                         }]
                     };
                 }
 
                 return { content: [{ type: "text", text: JSON.stringify({ success: true, lead: res.rows[0] }) }] };
-            } catch (error: any) {
-                return { isError: true, content: [{ type: "text", text: `Error in update_lead_status: ${error.message}` }] };
+
+            } catch (error: unknown) {
+                console.error("Error in update_lead_status:", error);
+                return { 
+                    isError: true, 
+                    content: [{ 
+                        type: "text", 
+                        text: `Error in update_lead_status: Phone ${cleanPhone}, Lead ID ${cleanLeadId}, and Status ${cleanStatus}`
+                    }] 
+                };
             }
         }
     );
-
+    
+/////|------------------------------------|
     // 4. Get Lead Tool: Query lead profile and current status scoped to the session lead when available
     server.registerTool(
         "get_lead",
@@ -294,7 +310,7 @@ function createMcpServer() {
                 }
 
                 return { content: [{ type: "text", text: JSON.stringify({ found: true, lead: res.rows[0] }) }] };
-            } catch (error: any) {
+            } catch (error: unknown) {
                 console.error("Error in get_lead:", error);
                 return { isError: true,
                          content: [{ 
