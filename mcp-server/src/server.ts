@@ -38,6 +38,24 @@ const authenticateMCP = (req: Request, res: Response, next: NextFunction): void 
     return next();
   }
 
+
+const extractApiKey = (req: Request): string | undefined => {
+  const headerKey = req.headers["x-mcp-api-key"];
+  if (typeof headerKey === "string" && headerKey.trim().length > 0) {
+    return headerKey.trim();
+  }
+
+  const authHeader = req.headers["authorization"];
+  if (typeof authHeader === "string") {
+    const match = authHeader.match(/^Bearer\s+(\S+)$/i);
+    if (match) {
+      return match[1];
+    }
+  }
+
+  return undefined;
+};
+
   if (!MCP_API_KEY) {
     res.status(500).json({ error: "Server Security Error: MCP_API_KEY is not configured." });
     return;
@@ -299,7 +317,7 @@ function createMcpServer() {
     async ({ leadId, query }) => {
         const cleanLeadId = Number(leadId);
         const trimmedQuery = query?.trim() ?? "";
-        const escapedQuery = `%${trimmedQuery.replace(/[\\%_[){;&%|`]/g, "\\$&")}%`;
+        const escapedQuery = `%${trimmedQuery.replace(/[\\%_\[){;&@|`]/g, "\\$&")}%`;
         const pattern = `%${escapedQuery}%`;
 
         try {
@@ -541,14 +559,19 @@ function createMcpServer() {
             }
         },
         async ({ leadId, phone }) => {
+            const cleanPhone = phone.trim();
+            const cleanLeadId = Number(leadId);
+
+            if (!cleanPhone || !cleanLeadId) {
+                throw new Error("Both leadId and phone number are required to fetch order history.");
+            }
+            
+            const whereClause = `WHERE o.lead_id = $1 AND l.phone = $2`;
+
+            const params = [cleanLeadId, cleanPhone];
+
+
             try {
-                const cleanPhone = phone?.trim() ? phone.trim() : null;
-
-                const whereClause = cleanPhone
-                    ? `WHERE o.lead_id = $1 AND l.phone = $2`
-                    : `WHERE o.lead_id = $1`;
-                const params = cleanPhone ? [leadId, cleanPhone] : [leadId];
-
                 const res = await pool.query(
                     `SELECT 
                         o.lead_id, o.order_id, o.status, o.total_amount, o.shipping_address, o.created_at,
@@ -576,7 +599,7 @@ function createMcpServer() {
 
                 return { content: [{ type: "text", text: JSON.stringify(res.rows) }] };
             } catch (error: any) {
-                return { isError: true, content: [{ type: "text", text: `Error in get_lead_orders: ${error.message}` }] };
+                return { isError: true, content: [{ type: "text", text: `Error in get_lead_orders: Lead ID: ${cleanLeadId}, Phone: ${cleanPhone}` }] };
             }
         }
     );
