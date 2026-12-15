@@ -94,8 +94,12 @@ function createMcpServer() {
                     isError: true, 
                     content: [{ 
                         type: "text", 
-                        text: "Phone number is required for upsert lead." 
-                    }]
+                        text: JSON.stringify({ 
+                            success: false, 
+                            message: "Phone number is required.", 
+                            context: { phone: cleanPhone || null}
+                        }) 
+                    }] 
                 };
             }
 
@@ -119,7 +123,7 @@ function createMcpServer() {
                         isError: true, 
                         content: [{ 
                             type: "text", 
-                            text: `Lead not found for phone: ${cleanPhone}, full name: ${cleanFullName}, userName: ${cleanUserName}` 
+                            text: JSON.stringify({ success: false, message: "Lead not found" })
                         }] 
                     };
                 }
@@ -127,7 +131,10 @@ function createMcpServer() {
                 return { 
                     content: [{ 
                         type: "text", 
-                        text: JSON.stringify(res.rows[0]) 
+                        text: JSON.stringify({
+                            success: true,
+                            lead: res.rows[0]
+                        }) 
                     }] 
                 };
 
@@ -137,7 +144,11 @@ function createMcpServer() {
                     isError: true,
                     content: [{ 
                         type: "text", 
-                        text: `Error in upsert lead; phone number: ${cleanPhone}, full name: ${cleanFullName}, user name: ${cleanUserName}` 
+                        text: JSON.stringify({ 
+                            success: false, 
+                            message: "Error in upsert lead", 
+                            context: { phone: cleanPhone, fullName: cleanFullName, userName: cleanUserName } 
+                        }) 
                     }]
                 };
             }
@@ -167,7 +178,14 @@ function createMcpServer() {
                     isError: true, 
                     content: [{ 
                         type: "text", 
-                        text: "Phone number and lead ID are required for update lead info." 
+                        text: JSON.stringify({ 
+                            success: false, 
+                            message: "Phone number and lead ID are required.", 
+                            context: { 
+                                phone: cleanPhone || null, 
+                                leadId: cleanLeadId || null 
+                            }
+                        }) 
                     }]
                 };
             }
@@ -193,7 +211,15 @@ function createMcpServer() {
                     isError: true,
                     content: [{
                         type: "text",
-                        text: `Validation error in update_lead_info | Phone Number: ${cleanPhone}, Lead ID: ${cleanLeadId}, Error: ${validationMessage}`
+                        text: JSON.stringify({ 
+                            success: false, 
+                            message: "Validation error in update lead info", 
+                            context: { 
+                                phone: cleanPhone, 
+                                leadId: cleanLeadId, 
+                                error: validationMessage || null 
+                            }
+                        })
                     }]
                 };
             }
@@ -219,7 +245,7 @@ function createMcpServer() {
                         isError: true, 
                         content: [{ 
                             type: "text", 
-                            text: `Lead not found for phone: ${cleanPhone}, leadId: ${cleanLeadId}` 
+                            text: JSON.stringify({ success: false, message: "Lead not found" }) 
                         }] 
                     };
                 }
@@ -227,7 +253,10 @@ function createMcpServer() {
                 return { 
                     content: [{ 
                         type: "text", 
-                        text: JSON.stringify({ success: true, lead: res.rows[0] }) 
+                        text: JSON.stringify({ 
+                            success: true, 
+                            lead: res.rows[0] 
+                        }) 
                     }] 
                 };
 
@@ -237,7 +266,14 @@ function createMcpServer() {
                     isError: true, 
                     content: [{ 
                         type: "text", 
-                        text: `Error in update lead info; Phone number: ${cleanPhone}, lead ID: ${cleanLeadId}` 
+                        text: JSON.stringify({ 
+                            success: false, 
+                            message: "Error in update lead info", 
+                            context: { 
+                                phone: cleanPhone, 
+                                leadId: cleanLeadId, 
+                            }
+                        }) 
                     }] 
                 };
             }
@@ -268,7 +304,15 @@ function createMcpServer() {
                     isError: true,
                     content: [{ 
                         type: "text", 
-                        text: "Phone number, lead ID, and status are required for update_lead_status." 
+                        text: JSON.stringify({ 
+                            success: false, 
+                            message: "Phone number, lead ID, and status are required.", 
+                            context: { 
+                                phone: cleanPhone || null, 
+                                leadId: cleanLeadId || null, 
+                                status: cleanStatus || null 
+                            } 
+                        }) 
                     }]
                 }
             }
@@ -281,11 +325,12 @@ function createMcpServer() {
                 // Prevent overriding protectedStatus back to bot statuses automatically
                 const handoffGuard = `AND lead_status <> 'HUMAN_HANDOFF'::lead_status_enum AND lead_status <> 'ORDER_PLACED'::lead_status_enum`
 
-                const query = 
-                    `UPDATE public.leads
-                     SET lead_status = $3::lead_status_enum
-                     ${whereClause}${handoffGuard}
-                     RETURNING id, phone, lead_status`
+                const query = `
+                    UPDATE public.leads
+                    SET lead_status = $3::lead_status_enum
+                    ${whereClause}${handoffGuard}
+                    RETURNING id, phone, lead_status
+                    `;
 
                 const res = await pool.query(query, params);
 
@@ -294,7 +339,7 @@ function createMcpServer() {
                         isError: true,
                         content: [{
                             type: "text",
-                            text: `Lead not updated for phone: ${cleanPhone}, leadId: ${cleanLeadId}, and status: ${cleanStatus}.`
+                            text: JSON.stringify({ success: false, message: "Lead not found or status is protected" })
                         }]
                     };
                 }
@@ -302,7 +347,10 @@ function createMcpServer() {
                 return { 
                     content: [{ 
                         type: "text", 
-                        text: JSON.stringify({ success: true, lead: res.rows[0] }) 
+                        text: JSON.stringify({ 
+                            success: true, 
+                            lead: res.rows[0] 
+                        }) 
                     }] 
                 };
 
@@ -312,7 +360,11 @@ function createMcpServer() {
                     isError: true, 
                     content: [{ 
                         type: "text", 
-                        text: `Error in update lead status; Phone number: ${cleanPhone}, lead ID: ${cleanLeadId}, and status: ${cleanStatus}`
+                        text: JSON.stringify({
+                            success: false, 
+                            message: "Error in update lead status", 
+                            context: { phone: cleanPhone, leadId: cleanLeadId, status: cleanStatus } 
+                        })
                     }] 
                 };
             }
@@ -339,7 +391,14 @@ function createMcpServer() {
                     isError: true,
                     content: [{ 
                         type: "text", 
-                        text: JSON.stringify({ found: false, message: "Phone number and lead ID are required" }) 
+                        text: JSON.stringify({ 
+                            success: false, 
+                            message: "Phone number and lead ID are required", 
+                            context: {
+                                phone: cleanPhone || null, 
+                                leadId: cleanLeadId || null
+                            } 
+                        }) 
                     }] 
                 };
             }
@@ -349,7 +408,7 @@ function createMcpServer() {
                 const params = [cleanPhone, cleanLeadId];
 
                 const query = `
-                    SELECT id, phone, full_name, user_name, secondary_phone, lead_status, delivery_address
+                    SELECT id, phone, full_name, user_name, secondary_phone, email, lead_status, delivery_address
                         FROM public.leads
                         ${whereClause}
                     LIMIT 1
@@ -362,7 +421,7 @@ function createMcpServer() {
                         isError: true,
                         content: [{ 
                             type: "text", 
-                            text: JSON.stringify({ found: false, message: "Lead not found" }) 
+                            text: JSON.stringify({ success: false, message: "Lead not found" }) 
                         }] 
                     };
                 }
@@ -370,7 +429,7 @@ function createMcpServer() {
                 return { 
                     content: [{ 
                         type: "text", 
-                        text: JSON.stringify({ found: true, lead: res.rows[0] }) 
+                        text: JSON.stringify({ success: true, lead: res.rows[0] }) 
                     }] 
                 };
 
@@ -380,7 +439,11 @@ function createMcpServer() {
                     isError: true, 
                     content: [{ 
                         type: "text", 
-                        text: `Error in get lead; Phone number: ${cleanPhone}, lead ID: ${cleanLeadId}` 
+                        text: JSON.stringify({
+                            success: false, 
+                            message: "Error in get lead", 
+                            context: { phone: cleanPhone, leadId: cleanLeadId } 
+                        }) 
                     }] 
                 };
             }
@@ -394,11 +457,25 @@ function createMcpServer() {
         description: "Search available product catalog by name, SKU, or category and check stock availability",
         inputSchema: {
         leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
+        phone: z.string().min(10).max(15).describe("Customer phone number"),
         query: z.string().optional().describe("Search term (product name, category, or SKU) if provided; returns all available products if empty")
         }
     },
-    async ({ leadId, query }) => {
-        const cleanLeadId = Number(leadId);
+    async ({ leadId, phone, query }) => {
+        const cleanLeadId = leadId ? Number(leadId) : null;
+        const cleanPhone = phone ? phone.trim() : null;
+
+        if (!cleanPhone || !cleanLeadId) {
+            return {
+                isError: true,
+                content: [{
+                    type: "text",
+                    text: JSON.stringify({ found: false, message: "" }) 
+                }]
+                
+            };
+        }
+
         const trimmedQuery = query?.trim() ?? "";
         const escapedQuery = `%${trimmedQuery.replace(/[\\%_\[){;&@|`]/g, "\\$&")}%`;
         const pattern = `%${escapedQuery}%`;
