@@ -328,7 +328,7 @@ function createMcpServer() {
                             } 
                         }) 
                     }]
-                }
+                };
             }
 
             try {
@@ -342,7 +342,7 @@ function createMcpServer() {
                 const query = `
                     UPDATE public.leads
                     SET lead_status = $3::lead_status_enum
-                    ${whereClause}${handoffGuard}
+                    ${whereClause} ${handoffGuard}
                     RETURNING id, phone, lead_status
                     `;
 
@@ -617,42 +617,114 @@ function createMcpServer() {
         },
         
         async ({ leadId, phone, productId }) => {
-            const cleanPhone = phone.trim();
-            const cleanLeadId = Number(leadId);
-            const cleanProductId = Number(productId);
+            const cleanPhone = phone ? phone.trim() : null;
+            const cleanLeadId = leadId ? Number(leadId) : null;
+            const cleanProductId = productId ? Number(productId) : null;
+
+            if (!cleanLeadId || !cleanPhone || !cleanProductId) {
+                return {
+                    isError: true,
+                    content: [{
+                        type: "text",
+                        text: JSON.stringify({
+                            success: false,
+                            message: "Lead ID, phone, and product ID are required",
+                            context: {
+                                leadId: cleanLeadId || null,
+                                phone: cleanPhone || null,
+                                productId: cleanProductId || null
+                            } 
+                        }) 
+                    }]
+                }; 
+            }
+
             try {
+                const whereClause = `WHERE id = $1 AND phone = $2`;
+                const params = [cleanLeadId, cleanPhone, cleanProductId];
+
                 const [leadCheck, prodCheck] = await Promise.all([
-                    pool.query(`SELECT id FROM public.leads WHERE id = $1 AND phone = $2`, [cleanLeadId, cleanPhone]),
-                    pool.query(`SELECT product_id, name, is_available FROM public.products WHERE product_id = $1`, [cleanProductId])
+                    pool.query(`SELECT id FROM public.leads ${whereClause} LIMIT 1`, params),
+                    pool.query(`SELECT product_id, name, is_available FROM public.products WHERE product_id = $3 LIMIT 1`, params)
                 ]);
 
                 if (leadCheck.rowCount === 0) {
-                    return { isError: true, content: [{ type: "text", text: `Lead ID: ${cleanLeadId}, Phone: ${cleanPhone} are not found` }] };
+                    return { 
+                        isError: true, 
+                        content: [{ 
+                            type: "text", 
+                            text: JSON.stringify({ 
+                                success: false, 
+                                message: "Lead not found" 
+                            }) 
+                        }] 
+                    }; 
                 }
 
                 if (prodCheck.rowCount === 0 || !prodCheck.rows[0].is_available) {
-                    return { isError: true, content: [{ type: "text", text: `Product ID: ${cleanProductId} is not available or does not exist` }] };
+                    return { 
+                        isError: true, 
+                        content: [{ 
+                            type: "text", 
+                            text: JSON.stringify({ 
+                                success: false, 
+                                message: "Product is not available or does not exist" 
+                            }) 
+                        }] 
+                    };
                 }
 
-                const res = await pool.query(
-                    `INSERT INTO public.lead_interests (lead_id, product_id)
-                     VALUES ($1, $2)
-                     ON CONFLICT DO NOTHING
-                     RETURNING lead_id, product_id, created_at`,
-                    [cleanLeadId, cleanProductId]
-                );
+                const query = `
+                INSERT INTO public.lead_interests (lead_id, product_id)
+                    VALUES ($1, $3)
+                    ON CONFLICT DO NOTHING
+                    RETURNING lead_id, product_id, created_at
+                `;
+                const res = await pool.query(query, params);
+
+                if (res.rowCount === 0) {
+                    return {
+                        isError: false, 
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({ 
+                                success: true, 
+                                status: "recorded",
+                                message: "Lead interest already recorded" 
+                            })
+                        }]
+                    };
+                }
 
                 return {
+                    isError: false,
                     content: [{
                         type: "text",
-                        text: JSON.stringify(
-                            res.rows[0] || { status: "already_recorded", leadId: cleanLeadId, productId: cleanProductId }
-                        )
+                        text: JSON.stringify({ 
+                            success: true, 
+                            interest: res.rows[0]
+                        })
                     }]
                 };
+
             } catch (error: unknown) {
                 console.error("Error in manage_lead_interest:", error);
-                return { isError: true, content: [{ type: "text", text: `Error in manage_lead_interest` }] };
+
+                return { 
+                    isError: true, 
+                    content: [{ 
+                        type: "text", 
+                        text: JSON.stringify({ 
+                            success: false, 
+                            message: "Error in update lead interest", 
+                            context: { 
+                                leadId: cleanLeadId, 
+                                phone: cleanPhone, 
+                                productId: cleanProductId 
+                            } 
+                        }) 
+                    }] 
+                };
             }
         }
     );
