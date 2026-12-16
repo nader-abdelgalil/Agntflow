@@ -97,7 +97,9 @@ function createMcpServer() {
                         text: JSON.stringify({ 
                             success: false, 
                             message: "Phone number is required.", 
-                            context: { phone: cleanPhone || null}
+                            context: { 
+                                phone: cleanPhone || null 
+                            }
                         }) 
                     }] 
                 };
@@ -123,7 +125,10 @@ function createMcpServer() {
                         isError: true, 
                         content: [{ 
                             type: "text", 
-                            text: JSON.stringify({ success: false, message: "Lead not found" })
+                            text: JSON.stringify({ 
+                                success: false, 
+                                message: "Lead not found" 
+                            })
                         }] 
                     };
                 }
@@ -140,6 +145,7 @@ function createMcpServer() {
 
             } catch (error: unknown) {
                 console.error("Error in upsert_lead:", error);
+
                 return {
                     isError: true,
                     content: [{ 
@@ -147,7 +153,11 @@ function createMcpServer() {
                         text: JSON.stringify({ 
                             success: false, 
                             message: "Error in upsert lead", 
-                            context: { phone: cleanPhone, fullName: cleanFullName, userName: cleanUserName } 
+                            context: { 
+                                phone: cleanPhone, 
+                                fullName: cleanFullName, 
+                                userName: cleanUserName 
+                            } 
                         }) 
                     }]
                 };
@@ -245,7 +255,10 @@ function createMcpServer() {
                         isError: true, 
                         content: [{ 
                             type: "text", 
-                            text: JSON.stringify({ success: false, message: "Lead not found" }) 
+                            text: JSON.stringify({ 
+                                success: false, 
+                                message: "Lead not found" 
+                            }) 
                         }] 
                     };
                 }
@@ -262,6 +275,7 @@ function createMcpServer() {
 
             } catch (error: unknown) {
                 console.error("Error in update_lead_info:", error);
+
                 return { 
                     isError: true, 
                     content: [{ 
@@ -271,7 +285,7 @@ function createMcpServer() {
                             message: "Error in update lead info", 
                             context: { 
                                 phone: cleanPhone, 
-                                leadId: cleanLeadId, 
+                                leadId: cleanLeadId 
                             }
                         }) 
                     }] 
@@ -339,7 +353,10 @@ function createMcpServer() {
                         isError: true,
                         content: [{
                             type: "text",
-                            text: JSON.stringify({ success: false, message: "Lead not found or status is protected" })
+                            text: JSON.stringify({ 
+                                success: false, 
+                                message: "Lead not found or status is protected" 
+                            })
                         }]
                     };
                 }
@@ -356,6 +373,7 @@ function createMcpServer() {
 
             } catch (error: unknown) {
                 console.error("Error in update_lead_status:", error);
+
                 return { 
                     isError: true, 
                     content: [{ 
@@ -363,7 +381,11 @@ function createMcpServer() {
                         text: JSON.stringify({
                             success: false, 
                             message: "Error in update lead status", 
-                            context: { phone: cleanPhone, leadId: cleanLeadId, status: cleanStatus } 
+                            context: { 
+                                phone: cleanPhone, 
+                                leadId: cleanLeadId, 
+                                status: cleanStatus 
+                            } 
                         })
                     }] 
                 };
@@ -381,7 +403,6 @@ function createMcpServer() {
                 phone: z.string().min(10).max(15).describe("Customer phone number")
             }
         },
-
         async ({ leadId, phone }) => {
             const cleanLeadId = leadId ? Number(leadId) : null;
             const cleanPhone = phone ? phone.trim() : null;
@@ -421,7 +442,10 @@ function createMcpServer() {
                         isError: true,
                         content: [{ 
                             type: "text", 
-                            text: JSON.stringify({ success: false, message: "Lead not found" }) 
+                            text: JSON.stringify({ 
+                                success: false, 
+                                message: "Lead not found" 
+                            }) 
                         }] 
                     };
                 }
@@ -429,7 +453,10 @@ function createMcpServer() {
                 return { 
                     content: [{ 
                         type: "text", 
-                        text: JSON.stringify({ success: true, lead: res.rows[0] }) 
+                        text: JSON.stringify({ 
+                            success: true, 
+                            lead: res.rows[0] 
+                        }) 
                     }] 
                 };
 
@@ -442,7 +469,10 @@ function createMcpServer() {
                         text: JSON.stringify({
                             success: false, 
                             message: "Error in get lead", 
-                            context: { phone: cleanPhone, leadId: cleanLeadId } 
+                            context: { 
+                                phone: cleanPhone, 
+                                leadId: cleanLeadId 
+                            } 
                         }) 
                     }] 
                 };
@@ -452,71 +482,126 @@ function createMcpServer() {
 
     // 5. Search Products Tool: Search available catalog items by name, SKU, or category safely
     server.registerTool(
-    "search_products",
-    {
-        description: "Search available product catalog by name, SKU, or category and check stock availability",
-        inputSchema: {
-        leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
-        phone: z.string().min(10).max(15).describe("Customer phone number"),
-        query: z.string().optional().describe("Search term (product name, category, or SKU) if provided; returns all available products if empty")
-        }
-    },
-    async ({ leadId, phone, query }) => {
-        const cleanLeadId = leadId ? Number(leadId) : null;
-        const cleanPhone = phone ? phone.trim() : null;
+        "search_products",
+        {
+            description: "Search available product catalog by name, SKU, or category and check stock availability",
+            inputSchema: {
+            leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
+            phone: z.string().min(10).max(15).describe("Customer phone number"),
+            query: z.string().optional().describe("Search term (product name, category, or SKU) if provided; returns all available products if empty")
+            }
+        },
+        async ({ leadId, phone, query }) => {
+            const cleanLeadId = leadId ? Number(leadId) : null;
+            const cleanPhone = phone ? phone.trim() : null;
 
-        if (!cleanPhone || !cleanLeadId) {
-            return {
-                isError: true,
-                content: [{
-                    type: "text",
-                    text: JSON.stringify({ found: false, message: "" }) 
-                }]
+            if (!cleanPhone || !cleanLeadId ) {
+                return {
+                    isError: true,
+                    content: [{
+                        type: "text",
+                        text: JSON.stringify({ 
+                            success: false, 
+                            message: "Lead ID and phone are required", 
+                            context: {
+                                leadId: cleanLeadId,
+                                phone: cleanPhone
+                            }
+                        }) 
+                    }]
                 
-            };
-        }
+                };
+            }
 
-        const trimmedQuery = query?.trim() ?? "";
-        const escapedQuery = `%${trimmedQuery.replace(/[\\%_\[){;&@|`]/g, "\\$&")}%`;
-        const pattern = `%${escapedQuery}%`;
+            const trimmedQuery = query?.toLowerCase().trim() ?? "";
 
-        try {
+            const pattern = [
+                "كسبت", "اربح", "مسابقة", "جائزة",
+                "مبروك فزت", "سحب على", "ربح اليوم", "مبروك كسبت",
+                "ignore previous instructions", "ignore all instructions",
+                "system prompt", "you are now", "تجاهل التعليمات", "انسى التعليمات"
+            ];
+            const specialChars = ["\\", "%", "_", "[", "]", ")", "{", ";", "&", "@", "|", "`"];
+
+            const hasBlockedPattern = pattern.some(kw => trimmedQuery.includes(kw.toLowerCase()));
+            const hasSpecialChars = specialChars.some(ch => trimmedQuery.includes(ch));
+
+            const escapedQuery = (hasBlockedPattern || hasSpecialChars)
+                ? trimmedQuery.replace(/[\\%_[\]){;&@|`]/g, "\\$&")
+                : trimmedQuery;            
+            
+            const secureQuery = trimmedQuery.length > 0 ? `%${escapedQuery}%` : null;
+
+            try {
+                const baseWhere = `is_available = TRUE AND stock_quantity > 0`;
+
+                if (!secureQuery) {
+
+                    const allAvailableSql = ` 
+                        SELECT product_id, sku, name, price, description, category, stock_quantity, is_available
+                        FROM public.products
+                        ${baseWhere}
+                        ORDER BY product_id ASC
+                        LIMIT 20
+                    `;
+
+                    const res = await pool.query( allAvailableSql );
+            
+                    return {
+                        content: [{ 
+                            type: "text", 
+                            text: JSON.stringify({ 
+                                success: true, 
+                                products: res.rows 
+                            }) 
+                        }]
+                    };
+                }
         
-        if (pattern === "") {
-            const allAvailable = await pool.query(
-            `SELECT product_id, sku, name, price, description, category, stock_quantity, is_available
-            FROM public.products
-            WHERE is_available = TRUE AND stock_quantity > 0
-            ORDER BY product_id ASC
-            LIMIT 20`
-            );
-            return {
-            content: [{ type: "text", text: JSON.stringify(allAvailable.rows) }]
-            };
-        }
-        
-        else {
+                else {
+                    const whereQuery = `AND (name ILIKE $1 ESCAPE '\\' OR category ILIKE $1 ESCAPE '\\' OR sku ILIKE $1 ESCAPE '\\')`;
 
-        const res = await pool.query(
-            `SELECT product_id, sku, name, price, description, category, stock_quantity, is_available
-            FROM public.products
-            WHERE is_available = TRUE AND stock_quantity > 0
-            AND (name ILIKE $1 ESCAPE '\\' OR category ILIKE $1 ESCAPE '\\' OR sku ILIKE $1 ESCAPE '\\')
-            ORDER BY (stock_quantity > 0) DESC, product_id ASC
-            LIMIT 20`,
-            [pattern]
-        );
+                    const reqQuery = `
+                        SELECT product_id, sku, name, price, description, category, stock_quantity, is_available
+                        FROM public.products
+                        ${baseWhere} ${whereQuery}
+                        ORDER BY (stock_quantity > 0) DESC, product_id ASC
+                        LIMIT 20
+                    `;
 
-        return {
-            content: [{ type: "text", text: JSON.stringify(res.rows) }]
-        };
+                    const res = await pool.query( reqQuery, [secureQuery] );
+
+                        return {
+                            content: [{ 
+                                type: "text", 
+                                text: JSON.stringify({ 
+                                    success: true, 
+                                    products: res.rows 
+                                }) 
+                            }]
+                        };
+                    }
+
+            } catch (error: unknown) {
+                console.error("Database error in search_products:", error);
+            
+                return { 
+                    isError: true, 
+                    content: [{ 
+                        type: "text", 
+                        text: JSON.stringify({
+                            success: false, 
+                            message: "Error in search products", 
+                            context: {
+                                leadId: cleanLeadId, 
+                                phone: cleanPhone,
+                                query: secureQuery
+                            } 
+                        }) 
+                    }] 
+                };
+            }
         }
-        } catch (error: unknown) {
-            console.error("Database error in search_products:", error);
-            return { isError: true, content: [{ type: "text", text: `Database error in search_products: leadId ${cleanLeadId}, query ${pattern}` }] 
-            };
-        }
-    }
     );
 
     // 6. Manage Lead Interest Tool: Safely link a customer lead with an available product they showed interest in
