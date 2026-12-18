@@ -169,7 +169,7 @@ function createMcpServer() {
     server.registerTool(
         "update_lead_info",
         {
-            description: "Update lead personal details, secondary phone, email, or delivery address for a verified lead",
+            description: "Update lead personal details, secondary phone, email, or delivery address for a verified lead; mandatory request whenever client confirmed the order",
             inputSchema: {
                 leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
                 phone: z.string().min(10).max(15).describe("Primary customer phone number"),
@@ -533,7 +533,7 @@ function createMcpServer() {
             const secureQuery = trimmedQuery.length > 0 ? `%${escapedQuery}%` : null;
 
             try {
-                const baseWhere = `is_available = TRUE AND stock_quantity > 0`;
+                const baseWhere = `WHERE is_available = TRUE AND stock_quantity > 0`;
 
                 if (!secureQuery) {
 
@@ -641,11 +641,11 @@ function createMcpServer() {
 
             try {
                 const whereClause = `WHERE id = $1 AND phone = $2`;
-                const params = [cleanLeadId, cleanPhone, cleanProductId];
+                const params = [cleanLeadId, cleanPhone];
 
                 const [leadCheck, prodCheck] = await Promise.all([
                     pool.query(`SELECT id FROM public.leads ${whereClause} LIMIT 1`, params),
-                    pool.query(`SELECT product_id, name, is_available FROM public.products WHERE product_id = $3 LIMIT 1`, params)
+                    pool.query(`SELECT product_id, name, is_available FROM public.products WHERE product_id = $1 LIMIT 1`, [cleanProductId])
                 ]);
 
                 if (leadCheck.rowCount === 0) {
@@ -676,11 +676,11 @@ function createMcpServer() {
 
                 const query = `
                 INSERT INTO public.lead_interests (lead_id, product_id)
-                    VALUES ($1, $3)
+                    VALUES ($1, $2)
                     ON CONFLICT DO NOTHING
                     RETURNING lead_id, product_id, created_at
                 `;
-                const res = await pool.query(query, params);
+                const res = await pool.query(query, [cleanLeadId, cleanProductId]);
 
                 if (res.rowCount === 0) {
                     return {
@@ -906,13 +906,12 @@ function createMcpServer() {
                 const itemsSummary = verifiedItems
                     .map((i) => `${i.quantity}x ${i.name} (${i.unitPrice} EGP)`)
                     .join(", ");
+                const content = `Order #${order.order_id} placed. Lead ID: ${lead.id}. Items: ${itemsSummary}. Subtotal: ${totalAmount} EGP. Address: ${cleanAddress}`;
+
                 const updateSummary = await client.query(
                     `INSERT INTO public.conversation_logs (lead_id, sender, message_content, intent_detected)
                      VALUES ($1, 'BOT'::log_sender_enum, $2, 'ORDER_PLACED')`,
-                    [
-                        lead.id,
-                        `Order #${order.order_id} placed. Lead ID: ${lead.id}. Items: ${itemsSummary}. Subtotal: ${totalAmount} EGP. Address: ${cleanAddress}`
-                    ]
+                    [lead.id, content]
                 );
                 if (updateSummary.rowCount === 0) {
                     throw new Error("Summary not updated ")
@@ -1023,7 +1022,7 @@ function createMcpServer() {
         {
             description: "Cancel a PENDING or CONFIRMED order only, restore stock quantities, and update status to CANCELLED. Never use for PROCESSING, DELIVERED, or CANCELLED orders.",
             inputSchema: {
-                leadId: z.number().int().min(1).describe("The trusted Lead ID from [Trusted Session Context]"),
+                leadId: z.number().int().min(1).describe("The trusted Lead ID from trustedContext.leadId"),
                 orderId: z.number().int().min(1).describe("The order ID to cancel"),
                 reason: z.string().min(3).describe("Reason for cancellation"),
                 phone: z.string().min(10).max(15).describe("Customer phone number for ownership verification")
@@ -1193,18 +1192,18 @@ function createMcpServer() {
     server.registerTool(
         "log_interaction",
         {
-            description: "Save a BOT conversation message log to history (reserved system intents ORDER_PLACED, ORDER_CANCELED, and HUMAN_HANDOFF are logged automatically by their dedicated tools)",
+            description: "Save a brif message for important intents to history; (reserved system intents: ORDER_PLACED, ORDER_CANCELED, and HUMAN_HANDOFF are logged automatically by their dedicated tools)",
             inputSchema: {
                 leadId: z.number().int().min(1).describe("Trusted internal database ID of the lead"),
                 phone: z.string().min(10).max(15).describe("Customer phone number for ownership verification"),
-                messageContent: z.string().min(1).max(4000).describe("Text content of the message"),
+                messageContent: z.string().min(1).max(4000).describe("Brif content of the message"),
                 intentDetected: z.string().max(100).optional().describe("Classified conversational intent of the message")
             }
         },
         async ({ leadId, phone, messageContent, intentDetected }) => {
             try {
                 const cleanMessage = messageContent.trim();
-                if (!cleanMessage) {
+                if (!cleanMessage || cleanMessage.length < 10) {
                     throw new Error("Message content cannot be empty.");
                 }
 
