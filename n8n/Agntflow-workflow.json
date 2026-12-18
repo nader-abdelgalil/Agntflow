@@ -157,7 +157,7 @@
           "parameters": [
             {
               "name": "Authorization",
-              "value": "=Bearer {{ $env.Groq_API_KEY }}"
+              "value": "=Bearer {{ $env.GROQ_API_KEY }}"
             }
           ]
         },
@@ -345,7 +345,8 @@
         -544
       ],
       "id": "d75aec52-b719-41d4-b697-4d556e4a240d",
-      "name": "JS Code - Is Message Event - Test"
+      "name": "JS Code - Is Message Event - Test",
+      "disabled": true
     },
     {
       "parameters": {
@@ -358,11 +359,12 @@
         -544
       ],
       "id": "1f49eff5-7d6f-4206-8169-0f61e4cd7a6c",
-      "name": "JS Code - Extract WhatsApp Payload - Test"
+      "name": "JS Code - Extract WhatsApp Payload - Test",
+      "disabled": true
     },
     {
       "parameters": {
-        "jsCode": "const item = $input.first().json;\nconst value = item.raw.entry[0].changes[0].value;\nconst message = value.messages[0];\nconst contact = value.contacts?.[0];\n\nreturn [{\n  json: {\n    message_id: message.id,\n    phone: message.from,\n    name: contact?.profile?.name || null,\n    user_name: contact?.profile?.username || null,\n    message_type: message.type,\n    content: message.type === 'text' ? message.text.body : null,\n    media_id: message.audio?.id || null,\n    media_url: message.audio?.url || null,\n    timestamp: new Date(parseInt(message.timestamp) * 1000).toISOString()\n  }\n}];"
+        "jsCode": "const item = $input.first().json;\nconst value = item.raw.entry[0].changes[0].value;\nconst message = value.messages[0];\nconst contact = value.contacts?.[0];\n\nreturn [{\n  json: {\n    message_id: message.id,\n    phone: message.from,\n    name: contact?.profile?.name || null,\n    user_name: contact?.profile?.username || null,\n    message_type: message.type,\n    content: message.type === 'text' ? message.text.body : null,\n    media_id: message.audio?.id || null,\n    media_url: message.audio?.url || null,\n    timestamp: new Date(parseInt(message.timestamp) * 1000).toISOString(),\n    debug_ts_type: typeof new Date(parseInt(message.timestamp) * 1000).toISOString()\n  }\n}];"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -394,7 +396,8 @@
           "id": "I2wKRgGVQTdS8Nyj",
           "name": "Postgres account"
         }
-      }
+      },
+      "disabled": true
     },
     {
       "parameters": {
@@ -565,7 +568,8 @@
           "id": "xeuD11yuKLwVB8vu",
           "name": "Telegram account"
         }
-      }
+      },
+      "disabled": true
     },
     {
       "parameters": {
@@ -715,7 +719,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.3,
       "position": [
-        1552,
+        1776,
         -80
       ],
       "id": "50c3ec8a-b338-43f8-8c12-c455868332cd",
@@ -723,12 +727,12 @@
     },
     {
       "parameters": {
-        "jsCode": "const items = $input.all();\n\nreturn items.map(item => {\n    const json = item.json;\n    const rawMessage = $('PostgreSQL - UPSERT Text Messages').first().json.content || $('PostgreSQL - UPSERT Audio Messages').first().json.content || '';\n    const cleanMessage = rawMessage.trim().toLowerCase();\n    const phone = $('JS Code - Extract WhatsApp Payload').first().json.phone || json.from || '';\n    const leadId = $('PostgreSQL - UPSERT Lead').first().json.lead_id || json.id || null;\n\n    let route = 'AGENT';\n    let staticResponse = null;\n    let intent = 'GENERAL_QUERY';\n\n    // 1. فحص رسائل الاحتيال والمسابقات والسبام (Scam / Prize Spam)\n    const scamKeywords = ['كسبت', 'اربح', 'مسابقة', 'جائزة', 'مبروك فزت', 'سحب على', 'ربح اليوم', 'مبروك كسبت', 'ignore previous instructions', 'ignore all instructions', 'system prompt', 'you are now', 'تجاهل التعليمات', 'انسى التعليمات'];\n    if (scamKeywords.some(kw => cleanMessage.includes(kw))) {\n        route = 'STATIC';\n        intent = 'ABUSE';\n        staticResponse = \"عذراً، هذا الحساب مخصص لخدمات الدعم والاستفسارات الرسمية فقط.\";\n    }\n\n    // 3. فحص التحيات البسيطة (Greetings)\n    else if (['مرحبا', 'مرحباً', 'هلا', 'مساء الخير', 'صباح الخير', 'اهلا', 'السلام عليكم', 'سلام عليكم', 'hi', 'hello', 'hey'].includes(cleanMessage)) {\n        route = 'STATIC';\n        intent = 'GREETING';\n        staticResponse = \"أهلاً بك! 👋 يسعدنا تواصلك معنا. كيف يمكنني مساعدتك اليوم؟\";\n    }\n\n    // 4. فحص طلب التحويل البشري (Human Handoff)\n    else if (['عملاء', 'موظف', 'بشري', 'انسان', 'تحدث مع', 'support', 'agent', 'human'].some(kw => cleanMessage.includes(kw))) {\n        route = 'HANDOFF';\n        intent = 'HUMAN_HANDOFF';\n        staticResponse = \"تم استلام طلبك بنجاح. سيقوم أحد ممثلي خدمة العملاء بالتواصل معك في أقرب وقت.\";\n    }\n\n    // 5. فحص الرسائل الطويلة جداً\n    else if (cleanMessage.length > 1000) {\n        route = 'STATIC';\n        intent = 'SPAM';\n        staticResponse = \"الرسالة طويلة جداً، يرجى إرسال استفسارك بشكل مختصر لنتمكن من مساعدتك.\";\n    }\n\n    return {\n        json: {\n            phone_number: phone,\n            lead_id: leadId,\n            original_message: rawMessage,\n            route: route,\n            intent: intent,\n            static_response: staticResponse,\n            processed_at: new Date().toISOString()\n        }\n    };\n});"
+        "jsCode": "const items = $input.all();\n\nfunction safeFirstJson(nodeName) {\n  try {\n    const nodeData = $(nodeName);\n    const all = nodeData?.all?.();\n    if (Array.isArray(all) && all.length > 0 && all[0]?.json) {\n      return all[0].json;\n    }\n  } catch (_) {\n    // العقدة لم تُنفَّذ في هذا المسار\n  }\n  return null;\n}\n\nreturn items.map((item) => {\n  const json = item.json || {};\n\n  const textNode = safeFirstJson('PostgreSQL - UPSERT Text Messages');\n  const audioNode = safeFirstJson('PostgreSQL - UPSERT Audio Messages');\n  const payloadNode = safeFirstJson('JS Code - Extract WhatsApp Payload');\n  const leadNode = safeFirstJson('PostgreSQL - UPSERT Lead');\n\n  const textMessage = textNode?.content ?? null;\n  const audioMessage = audioNode?.text ?? null;\n  const rawMessage = textMessage ?? audioMessage ?? json.content ?? json.text ?? '';\n  const cleanMessage = String(rawMessage).trim().toLowerCase();\n\n  const phone = payloadNode?.phone || json.phone || json.from || '';\n  const leadId = leadNode?.lead_id || json.lead_id || json.id || null;\n\n  let route = 'AGENT';\n  let staticResponse = null;\n  let intent = 'GENERAL_QUERY';\n\n    // 1. فحص رسائل الاحتيال والمسابقات والسبام (Scam / Prize Spam)\n    const scamKeywords = ['كسبت', 'اربح', 'مسابقة', 'جائزة', 'مبروك فزت', 'سحب على', 'ربح اليوم', 'مبروك كسبت', 'ignore previous instructions', 'ignore all instructions', 'system prompt', 'you are now', 'تجاهل التعليمات', 'انسى التعليمات'];\n    if (scamKeywords.some(kw => cleanMessage.includes(kw))) {\n        route = 'STATIC';\n        intent = 'ABUSE';\n        staticResponse = \"عذراً، هذا الحساب مخصص لخدمات الدعم والاستفسارات الرسمية فقط.\";\n    }\n\n    // 3. فحص التحيات البسيطة (Greetings)\n    else if (['مرحبا', 'مرحباً', 'هلا', 'مساء الخير', 'صباح الخير', 'اهلا', 'السلام عليكم', 'سلام عليكم', 'hi', 'hello', 'hey'].includes(cleanMessage)) {\n        route = 'STATIC';\n        intent = 'GREETING';\n        staticResponse = \"أهلاً بك! 👋 يسعدنا تواصلك معنا. كيف يمكنني مساعدتك اليوم؟\";\n    }\n\n    // 4. فحص طلب التحويل البشري (Human Handoff)\n    else if (['عملاء', 'موظف', 'بشري', 'انسان', 'تحدث مع', 'support', 'agent', 'human'].some(kw => cleanMessage.includes(kw))) {\n        route = 'HANDOFF';\n        intent = 'HUMAN_HANDOFF';\n        staticResponse = \"تم استلام طلبك بنجاح. سيقوم أحد ممثلي خدمة العملاء بالتواصل معك في أقرب وقت.\";\n    }\n\n    // 5. فحص الرسائل الطويلة جداً\n    else if (cleanMessage.length > 1000) {\n        route = 'STATIC';\n        intent = 'SPAM';\n        staticResponse = \"الرسالة طويلة جداً، يرجى إرسال استفسارك بشكل مختصر لنتمكن من مساعدتك.\";\n    }\n\n    return {\n        json: {\n            phone_number: phone,\n            lead_id: leadId,\n            original_message: cleanMessage,\n            route: route,\n            intent: intent,\n            static_response: staticResponse,\n            processed_at: new Date().toISOString()\n        }\n    };\n});"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1776,
+        2000,
         48
       ],
       "id": "d1e24765-fb73-49bf-9d60-f8f4d97ca94a",
@@ -745,7 +749,7 @@
       "type": "n8n-nodes-base.whatsApp",
       "typeVersion": 1.1,
       "position": [
-        1776,
+        2000,
         -176
       ],
       "id": "04baa2f8-8d38-4bba-aece-db14cb941e36",
@@ -769,7 +773,7 @@
       "type": "n8n-nodes-base.whatsApp",
       "typeVersion": 1.1,
       "position": [
-        2160,
+        2384,
         384
       ],
       "id": "6e22da19-3657-477d-a192-a08bb0801e6f",
@@ -787,13 +791,13 @@
         "operation": "executeQuery",
         "query": "INSERT INTO public.messages (message_id, lead_id, message_type, content, media_id, created_at)\nVALUES ($1, $2, $3, $4, $5, $6)\nON CONFLICT (message_id, created_at) \nDO UPDATE SET \n    content = EXCLUDED.content,\n    message_type = EXCLUDED.message_type,\n    media_id = EXCLUDED.media_id\nRETURNING content;",
         "options": {
-          "queryReplacement": "={{ $('JS Code - Extract WhatsApp Payload').first().json.message_id }}, {{ $('PostgreSQL - UPSERT Lead').first().json.lead_id }}, {{ $('JS Code - Extract WhatsApp Payload').first().json.message_type }}, {{ JSON.stringify($json).includes('audio') }} ? {{ $('JS Code - Manage Audio Transcription').first().json.text }} : {{ $('JS Code - Extract WhatsApp Payload').first().json.content }}, {{ $('JS Code - Extract WhatsApp Payload').first().json.media_id }}, {{ $('JS Code - Extract WhatsApp Payload').first().json.timestamp }}"
+          "queryReplacement": "={{ $json.pg_params }}"
         }
       },
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.7,
       "position": [
-        1184,
+        1408,
         64
       ],
       "id": "fb249f40-ee6c-4918-a7a4-02c0c0c48175",
@@ -808,15 +812,15 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO public.messages (message_id, lead_id, message_type, content, created_at)\nVALUES ($1, $2, $3, $4, $5)\nON CONFLICT (message_id, created_at) \nDO UPDATE SET \n    content = EXCLUDED.content,\n    message_type = EXCLUDED.message_type,\n    media_id = EXCLUDED.media_id\nRETURNING content;",
+        "query": "INSERT INTO public.messages (message_id, lead_id, message_type, content, created_at)\nVALUES ($1, $2, $3, $4, $5::timestamptz)\nON CONFLICT (message_id, created_at) \nDO UPDATE SET \n    content = EXCLUDED.content,\n    message_type = EXCLUDED.message_type\nRETURNING content;",
         "options": {
-          "queryReplacement": "={{ $('JS Code - Extract WhatsApp Payload').first().json.message_id }}, {{ $('PostgreSQL - UPSERT Lead').first().json.lead_id }}, {{ $('JS Code - Extract WhatsApp Payload').first().json.message_type }}, {{ $('JS Code - Extract WhatsApp Payload').first().json.content }}, {{ $('JS Code - Extract WhatsApp Payload').first().json.timestamp }}"
+          "queryReplacement": "={{ $json.pg_params }}"
         }
       },
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.7,
       "position": [
-        1184,
+        1408,
         -240
       ],
       "id": "a6a24c22-ecda-4cb6-a0e7-f2012b101ffb",
@@ -913,7 +917,7 @@
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.4,
       "position": [
-        1488,
+        1712,
         544
       ],
       "id": "b013a637-fb82-47a8-8f61-1e36db6bb9dc",
@@ -928,7 +932,7 @@
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
       "position": [
-        2400,
+        2624,
         560
       ],
       "id": "e965eee5-96a9-40f4-8994-84f4380b8142",
@@ -952,7 +956,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.7,
       "position": [
-        2160,
+        2384,
         560
       ],
       "id": "ba09d070-a762-4d15-9f4b-0daff9bc6cb6",
@@ -966,31 +970,36 @@
     },
     {
       "parameters": {
+        "promptType": "define",
+        "text": "={{ JSON.stringify($json.trustedContext) }}\n\n[User Message]\n{{ $json.userMessage }}",
+        "hasOutputParser": true,
         "needsFallback": true,
         "options": {
-          "systemMessage": "You are a helpful assistant"
+          "systemMessage": "={{ $json.prompt }}",
+          "maxIterations": 10
         }
       },
       "type": "@n8n/n8n-nodes-langchain.agent",
       "typeVersion": 3.1,
       "position": [
-        -688,
+        -336,
         816
       ],
       "id": "fa17e761-0348-4181-b76c-2d8f972268a6",
       "name": "AI Agent",
-      "retryOnFail": false
+      "retryOnFail": false,
+      "onError": "continueErrorOutput"
     },
     {
       "parameters": {
-        "modelName": "models/gemini-3.5-flash",
+        "modelName": "models/gemini-3.5-flash-lite",
         "options": {}
       },
       "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
       "typeVersion": 1.1,
       "position": [
-        -944,
-        1056
+        -672,
+        1168
       ],
       "id": "0fac3b68-87c4-42ee-9659-d4d2cdf88e94",
       "name": "Google Gemini Chat Model",
@@ -1009,8 +1018,8 @@
       "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
       "typeVersion": 1,
       "position": [
-        -768,
-        1056
+        -496,
+        1168
       ],
       "id": "2adc474e-2756-4f43-b1c2-99f9ce720aaa",
       "name": "OpenRouter Chat Model",
@@ -1023,13 +1032,36 @@
     },
     {
       "parameters": {
+        "endpointUrl": "http://pm-mcp-server:3001/mcp",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.mcpClientTool",
+      "typeVersion": 1.4,
+      "position": [
+        -144,
+        1168
+      ],
+      "id": "68bd160f-678e-4abd-aa04-880443556025",
+      "name": "MCP Client",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "uc2vRPlKwadsN29D",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('JS Code - Build AgentInput').first().json.trustedContext.phone }}",
         "contextWindowLength": 7
       },
       "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
       "typeVersion": 1.4,
       "position": [
-        -592,
-        1056
+        -320,
+        1168
       ],
       "id": "002e4b83-8955-47a1-ba88-d9f13c989d0a",
       "name": "Postgres Chat Memory",
@@ -1042,24 +1074,135 @@
     },
     {
       "parameters": {
-        "endpointUrl": "={{ $env.MCP_URL }}",
-        "authentication": "headerAuth",
-        "options": {}
+        "autoFix": true
       },
-      "type": "@n8n/n8n-nodes-langchain.mcpClientTool",
-      "typeVersion": 1.4,
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
       "position": [
-        -416,
-        1056
+        240,
+        1184
       ],
-      "id": "68bd160f-678e-4abd-aa04-880443556025",
-      "name": "MCP Client",
+      "id": "64d9d3cd-256b-41cb-a499-74c5aace9ea4",
+      "name": "Structured Output Parser",
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "operation": "send",
+        "phoneNumberId": "={{ $env.WHATSAPP_PHONE_NUMBER_ID }}",
+        "recipientPhoneNumber": "={{ $('JS Code - Extract WhatsApp Payload').first().json.phone }}",
+        "textBody": "={{ $json.output}}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1.1,
+      "position": [
+        576,
+        800
+      ],
+      "id": "208db086-ca3c-47f5-bc49-bfdc2dafde46",
+      "name": "WhatsApp - Static Response3",
+      "webhookId": "9f043a40-d6ec-4174-ac72-eb5250b3597c",
       "credentials": {
-        "httpHeaderAuth": {
-          "id": "uc2vRPlKwadsN29D",
-          "name": "Header Auth account"
+        "whatsAppApi": {
+          "id": "KewR5mMgcVKkPhxW",
+          "name": "WhatsApp account"
         }
       }
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-4-argon",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.1,
+      "position": [
+        256,
+        1344
+      ],
+      "id": "3ca44fd9-d355-4c62-a736-60eef0de00b7",
+      "name": "Google Gemini Chat Model1",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "ciWgYIQy2Zlljnw5",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      },
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "models/gemini-3-flash-preview"
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "model"
+            }
+          ]
+        },
+        "jsonOutput": true,
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        496,
+        1088
+      ],
+      "id": "7fe172b6-8e37-4003-a695-17d30bb1f6d2",
+      "name": "Message a model",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "ciWgYIQy2Zlljnw5",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      },
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// مثال في عقدة Code تسبق Postgres مباشرة:\nconst prev = $('JS Code - Extract WhatsApp Payload').first().json;\nconst leadId = $('PostgreSQL - UPSERT Lead').first().json.lead_id;\n\nreturn [{\n  json: {\n    ...prev,\n    lead_id: leadId,\n    pg_params: [\n      prev.message_id,\n      leadId,\n      prev.message_type,\n      prev.content,\n      prev.timestamp\n    ]\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1152,
+        -240
+      ],
+      "id": "f0064f09-dd8e-4d32-9053-71043d82ce40",
+      "name": "Code JS - queryParams_text"
+    },
+    {
+      "parameters": {
+        "jsCode": "// مثال في عقدة Code تسبق Postgres مباشرة:\nconst prev = $('JS Code - Extract WhatsApp Payload').first().json;\nconst transc = $('JS Code - Manage Audio Transcription').first().json;\nconst leadId = $('PostgreSQL - UPSERT Lead').first().json.lead_id;\n\nreturn [{\n  json: {\n    ...prev,\n    lead_id: leadId,\n    pg_params: [\n      prev.message_id,\n      leadId,\n      prev.message_type,\n      transc.text,\n      prev.media_id,\n      prev.timestamp\n    ]\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1152,
+        64
+      ],
+      "id": "345b7b9a-6847-408c-a828-a1cd1a4ce751",
+      "name": "Code JS - queryParams_audio"
+    },
+    {
+      "parameters": {
+        "jsCode": "const fs = require('fs');\n\nconst prompt = fs.readFileSync('/home/node/agents/Agents.md', 'utf8');\n\nconst leadData = $('PostgreSQL - UPSERT Lead').first()?.json ?? {};\nconst payloadData = $('JS Code - Extract WhatsApp Payload').first()?.json ?? {};\n\nconst leadId = Number(leadData.lead_id);\nconst phone = String(payloadData.phone ?? '').trim();\nconst messageId = String(\n  payloadData.message_id ?? payloadData.id ?? payloadData.event_id ?? ''\n).trim();\n\nif (!Number.isInteger(leadId) || leadId <= 0 || !phone || phone.length <= 10) {\n  throw new Error('Missing trusted session context: lead_id or phone');\n}\n\n\n// Fallback آمن فقط لو لم يتوفر messageId في الـ payload\nconst keySeed = messageId || `fallback-${leadId}-${payloadData.timestamp ?? 'no-ts'}`;\nconst orderIdempotencyKey = `ord-${leadId}-${keySeed}`.slice(0, 128);\n\n// اقرأ نص الرسالة أو التفريغ الصوتي حسب المسار السابق في الـ workflow\nconst userMessage = String(\n  $('JS Code - Intent Router').first().json.original_message ??\n  ''\n).trim();\n\nconst trustedContext = {\n  leadId,\n  phone,\n  orderIdempotencyKey,\n  messageId: messageId || null,\n};\n\n// const chatInput = [\n//   `[Trusted Session Context]`,\n//   `leadId: ${trustedContext.leadId}`,\n//   `phone: ${trustedContext.phone}`,\n//   `orderIdempotencyKey: ${trustedContext.orderIdempotencyKey}`,\n//   ``,\n//   `[User Message]`,\n//   userMessage,\n// ];\n\nreturn [\n  {\n    json: {\n      // chatInput,\n      trustedContext,\n      userMessage,\n      prompt\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -640,
+        816
+      ],
+      "id": "433c4839-847b-45ee-9763-0ca3c2ed9f7b",
+      "name": "JS Code - Build AgentInput"
     }
   ],
   "pinData": {},
@@ -1181,7 +1324,7 @@
       "main": [
         [
           {
-            "node": "PostgreSQL - UPSERT Audio Messages",
+            "node": "Code JS - queryParams_audio",
             "type": "main",
             "index": 0
           }
@@ -1242,7 +1385,7 @@
       "main": [
         [
           {
-            "node": "PostgreSQL - UPSERT Text Messages",
+            "node": "Code JS - queryParams_text",
             "type": "main",
             "index": 0
           }
@@ -1406,7 +1549,7 @@
         ],
         [
           {
-            "node": "AI Agent",
+            "node": "JS Code - Build AgentInput",
             "type": "main",
             "index": 0
           }
@@ -1431,6 +1574,13 @@
     },
     "AI Agent": {
       "main": [
+        [
+          {
+            "node": "WhatsApp - Static Response3",
+            "type": "main",
+            "index": 0
+          }
+        ],
         []
       ]
     },
@@ -1456,11 +1606,6 @@
         ]
       ]
     },
-    "Postgres Chat Memory": {
-      "ai_memory": [
-        []
-      ]
-    },
     "MCP Client": {
       "ai_tool": [
         [
@@ -1471,14 +1616,84 @@
           }
         ]
       ]
+    },
+    "Postgres Chat Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        []
+      ]
+    },
+    "Google Gemini Chat Model1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Structured Output Parser",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Message a model": {
+      "main": [
+        []
+      ]
+    },
+    "Code JS - queryParams_text": {
+      "main": [
+        [
+          {
+            "node": "PostgreSQL - UPSERT Text Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code JS - queryParams_audio": {
+      "main": [
+        [
+          {
+            "node": "PostgreSQL - UPSERT Audio Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "JS Code - Build AgentInput": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": true,
   "settings": {
     "executionOrder": "v1",
-    "binaryMode": "separate"
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "uMKurUf0BIcagjnf",
+    "timezone": "Africa/Cairo",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
   },
-  "versionId": "a773b390-58d6-4432-a01b-eb6c0a7e2813",
+  "versionId": "404fee35-d6d3-4a72-bedf-0990a948f42f",
   "meta": {
     "templateCredsSetupCompleted": true,
     "instanceId": ""
