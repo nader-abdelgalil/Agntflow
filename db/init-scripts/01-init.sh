@@ -44,6 +44,7 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-E
     -- == n8n_app_role ==
     GRANT CONNECT ON DATABASE "$POSTGRES_DB" TO n8n_app_role;
     GRANT USAGE, CREATE ON SCHEMA public TO n8n_app_role;
+    CREATE EXTENSION IF NOT EXISTS "uuid-ossp" SCHEMA public;
 
     -- == mcp_app_role ==
     GRANT CONNECT ON DATABASE "$POSTGRES_DB" TO mcp_app_role;
