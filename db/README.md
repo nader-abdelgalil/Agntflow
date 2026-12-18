@@ -108,6 +108,8 @@ Stores core identity and profile metadata for leads.
 
     - `updated_at` (`TIMESTAMPTZ`, `DEFAULT NOW()`)
 
+    - `idempotency_key` (`VARCHAR(128)`, nullable): **Unique retry-protection key scoped per lead** to prevent duplicate order creation on retries.
+
 
 ### 2. `public.products`
 
@@ -310,24 +312,22 @@ To maintain sub-millisecond query performance under operational load, indexes ar
 
 13. `idx_system_logs_error_code`: B-Tree index on `public.system_logs(error_code)` for categorical error frequency aggregation.
 
+14. `uq_orders_lead_idempotency`: Partial unique B-Tree index on `public.orders(lead_id, idempotency_key) WHERE idempotency_key IS NOT NULL` to enforce idempotent order creation per lead at the database level.
+
 ---
 
 ## Automated Trigger Architecture
 
-An automated procedure updates the `updated_at` field across all transactional tables prior to any `UPDATE` operation.
+Database triggers automate audit timestamps and inventory availability synchronization across tables.
 
-### Trigger Function Definition
+### 1. Audit Timestamp Trigger (`updated_at`)
+
+An automated procedure updates the `updated_at` field across all transactional tables prior to any `UPDATE` operation.
 
 ```SQL
 CREATE OR REPLACE FUNCTION update_updated_at_column()
-RETURNS TRIGGER AS $$
-BEGIN
-   NEW.updated_at = NOW();
-   RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
+RETURNS TRIGGER AS $$ BEGIN NEW.updated_at = NOW(); RETURN NEW; END; $$ LANGUAGE plpgsql;
 ```
-
 
 ### Trigger Attachments
 
@@ -348,6 +348,23 @@ The function is bound via `BEFORE UPDATE ON FOR EACH ROW` triggers across:
 - `messages` (`update_messages_updated_at`)
 
 - `system_logs` (`update_system_logs_updated_at`)
+
+
+### 2. Stock Availability Synchronization Trigger
+
+Automatically keeps `public.products.is_available` synchronized with `stock_quantity` on every `INSERT` or `UPDATE OF stock_quantity`:
+
+- Sets `is_available = FALSE` when `stock_quantity <= 0`.
+- Restores `is_available = TRUE` when `stock_quantity` transitions from `<= 0` to `> 0` on `UPDATE`.
+
+```SQL
+CREATE OR REPLACE FUNCTION public.sync_product_availability_from_stock()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$ BEGIN IF NEW.stock_quantity <= 0 THEN NEW.is_available := FALSE; ELSIF TG_OP = 'UPDATE' AND OLD.stock_quantity <= 0 AND NEW.stock_quantity > 0 THEN NEW.is_available := TRUE; END IF; RETURN NEW; END; $$;
+```
+### Attachment (BEFORE INSERT OR UPDATE OF stock_quantity)
+products (trg_sync_product_availability_from_stock)
 
 ---
 
@@ -484,6 +501,15 @@ ALTER TABLE public.system_logs ENABLE ROW LEVEL SECURITY;
 ### Backup Isolation (`backup_app_role`)
 
 `backup_app_role` bypasses RLS rules via the `BYPASSRLS` role attribute. This guarantees that database dumps capture entire un-filtered datasets without requiring individual RLS policy evaluation during backup operations.
+
+---
+
+## Schema Migrations Changelog
+
+- **`20261217061922_order_idempotency_and_stock_availability.sql`**
+  - Added `idempotency_key VARCHAR(128)` to `public.orders`.
+  - Created partial unique index `uq_orders_lead_idempotency` on `public.orders (lead_id, idempotency_key) WHERE idempotency_key IS NOT NULL`.
+  - Created function `public.sync_product_availability_from_stock()` and trigger `trg_sync_product_availability_from_stock` on `public.products` to automatically sync `is_available` with `stock_quantity`.
 
 ---
 
