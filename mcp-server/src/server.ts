@@ -735,6 +735,7 @@ function createMcpServer() {
         {
             description: "Create a confirmed order transaction, insert line items, deduct stock, update lead status to ORDER_PLACED, and log ORDER_PLACED",
             inputSchema: {
+                idempotencyKey: z.string().min(8).max(128).describe("Unique key per order attempt to prevent duplicate orders on retries"),
                 leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
                 phone: z.string().min(10).max(15).describe("Customer phone number"),
                 deliveryAddress: z.string().min(8).max(400).describe("Detailed shipping/delivery address (governorate, area, street, building/landmark)"),
@@ -744,33 +745,37 @@ function createMcpServer() {
                 })).min(1).describe("List of ordered items and quantities")
             }
         },
-        async ({ leadId, phone, deliveryAddress, items }) => {
-            // a. Validate lead existence and required customer profile fields
+        async ({ leadId, phone, idempotencyKey, deliveryAddress, items }) => {
             const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 ? leadId : null;
             const cleanPhone = typeof phone === "string" && phone.trim().length > 0 ? phone.trim() : null;
             const cleanItems = Array.isArray(items) && items.length > 0 ? items : null;
-            const cleanAddress = typeof deliveryAddress === "string" ? deliveryAddress : "";
+            const rawAddress = typeof deliveryAddress === "string" ? deliveryAddress : "";
 
-            // const cleanAddress = rawAddress
-            //     .replace(/[\u0000-\u001F\u007F]/g, " ")
-            //     .replace(/\s+/g, " ")
-            //     .trim();
+            const cleanIdempotencyKey =
+                typeof idempotencyKey === "string" && idempotencyKey.trim().length >= 8
+                ? idempotencyKey.trim()
+                : null;
+
+            const cleanAddress = rawAddress
+                .replace(/[\u0000-\u001F\u007F]/g, " ")
+                .replace(/\s+/g, " ")
+                .trim();
 
             const hasLetters = /[\p{L}]/u.test(cleanAddress);
             const ValidAddress = cleanAddress.length >= 8 && cleanAddress.length <= 400 && hasLetters;
 
-            if (!cleanLeadId || !cleanPhone || !cleanItems || !cleanAddress) {
+            if (!cleanLeadId || !cleanPhone || !cleanItems || !ValidAddress || !cleanIdempotencyKey) {
                 return {
                     isError: true,
                     content: [{
                         type: "text",
                         text: JSON.stringify({
                             success: false,
-                                message: "Valid leadId, phone, deliveryAddress (min 8 chars), and non-empty items are required",
-                                    context: {
-                                        leadId: cleanLeadId,
-                                        phone: cleanPhone,
-                                        itemsCount: Array.isArray(items) ? items.length : 0
+                            message: "Valid leadId, phone, deliveryAddress (min 8 chars), idempotencyKey (min 8 chars), and non-empty items are required",
+                            context: {
+                                leadId: cleanLeadId,
+                                phone: cleanPhone,
+                                itemsCount: Array.isArray(items) ? items.length : 0
                             }
                         })
                     }]
@@ -781,6 +786,7 @@ function createMcpServer() {
             try {
                 await client.query('BEGIN');
                 
+                // a. Validate lead existence and required customer profile fields
                 const WhereClause = `WHERE id = $1 AND phone = $2`;
                 const params = [cleanLeadId, cleanPhone];
 
@@ -796,6 +802,29 @@ function createMcpServer() {
                 }
                 if (!lead.full_name || lead.full_name.trim().split(/\s+/).length < 2) {
                     throw new Error("Customer full name (first and last name) must be saved before placing an order.");
+                }
+
+                // بعد جلب lead وعمل FOR UPDATE عليه، وقبل خصم المخزون:
+                const existingOrderRes = await client.query(
+                `SELECT order_id, status, total_amount, created_at
+                FROM public.orders
+                WHERE lead_id = $1 AND idempotency_key = $2
+                LIMIT 1`,
+                [lead.id, cleanIdempotencyKey]
+                );
+
+                if (existingOrderRes.rowCount && existingOrderRes.rowCount > 0) {
+                    await client.query('COMMIT');
+                    return {
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({
+                                success: true,
+                                idempotentReplay: true,
+                                order: existingOrderRes.rows[0]
+                            })
+                        }]
+                    };
                 }
 
                 // Deduplicate/merge quantities by productId and lock in deterministic ID order to prevent deadlocks
@@ -838,10 +867,10 @@ function createMcpServer() {
 
                 // d. Insert the order into the orders table and retrieve the generated order ID
                 const orderRes = await client.query(
-                    `INSERT INTO public.orders (lead_id, status, total_amount, shipping_address)
-                     VALUES ($1, 'PENDING'::order_status_enum, $2, $3)
+                    `INSERT INTO public.orders (lead_id, status, total_amount, shipping_address, idempotency_key)
+                     VALUES ($1, 'PENDING'::order_status_enum, $2, $3, $4)
                      RETURNING order_id, status, total_amount, created_at`,
-                    [lead.id, totalAmount, cleanAddress]
+                    [lead.id, totalAmount, cleanAddress, cleanIdempotencyKey]
                 );
 
                 const order = orderRes.rows[0];
