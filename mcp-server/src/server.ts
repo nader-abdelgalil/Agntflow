@@ -971,47 +971,123 @@ function createMcpServer() {
             }
         },
         async ({ leadId, phone }) => {
-            const cleanPhone = phone.trim();
-            const cleanLeadId = Number(leadId);
+            const cleanPhone = phone ? phone.trim() : null;
+            const cleanLeadId = leadId ? Number(leadId) : null;
 
-            if (!cleanPhone || !cleanLeadId) {
-                throw new Error("Both leadId and phone number are required to fetch order history.");
+
+
+            if (!cleanLeadId || !cleanPhone) {
+                return {
+                    isError: true,
+                    content: [{
+                        type: "text",
+                        text: JSON.stringify({
+                            success: false,
+                            message: "Lead ID and phone are required",
+                            context: {
+                                leadId: cleanLeadId || null,
+                                phone: cleanPhone || null
+                            } 
+                        }) 
+                    }]
+                }; 
             }
-            
-            const whereClause = `WHERE o.lead_id = $1 AND l.phone = $2`;
-
-            const params = [cleanLeadId, cleanPhone];
-
 
             try {
-                const res = await pool.query(
-                    `SELECT 
-                        o.lead_id, o.order_id, o.status, o.total_amount, o.shipping_address, o.created_at,
-                        COALESCE(
-                            json_agg(
-                                json_build_object(
-                                    'product_id', oi.product_id,
-                                    'product_name', p.name,
-                                    'quantity', oi.quantity,
-                                    'unit_price', oi.unit_price
-                                )
-                                ORDER BY oi.order_item_id ASC
-                            ) FILTER (WHERE oi.order_item_id IS NOT NULL), '[]'::json
-                        ) AS items
-                     FROM public.orders o
-                     INNER JOIN public.leads l ON l.id = o.lead_id
-                     LEFT JOIN public.order_items oi ON o.order_id = oi.order_id
-                     LEFT JOIN public.products p ON oi.product_id = p.product_id
-                     ${whereClause}
-                     GROUP BY o.order_id, o.lead_id, o.status, o.total_amount, o.shipping_address, o.created_at
-                     ORDER BY o.created_at DESC, o.order_id DESC
-                     LIMIT 20`,
-                    params
+                const leadCheck = await pool.query( 
+                    `SELECT id, phone FROM public.leads WHERE id = $1 LIMIT 1`,
+                    [cleanLeadId]
                 );
 
-                return { content: [{ type: "text", text: JSON.stringify(res.rows) }] };
+                if (leadCheck.rowCount === 0 ) {
+                    return {
+                        isError: true,
+                        content: [{ 
+                            type: "text", 
+                            text: JSON.stringify({ 
+                                success: false, 
+                                error: "LEAD_NOT_FOUND", 
+                                leadId: cleanLeadId 
+                            }) 
+                        }]
+                    };
+                }
+
+                const leadIdCheck = leadCheck.rows[0].id;
+                const phoneCheck = leadCheck.rows[0].phone;
+
+                const dbLeadId = typeof leadIdCheck === "number" && Number.isInteger(leadIdCheck) && leadId > 0 ? leadIdCheck : null;
+                const dbPhone = typeof phoneCheck === "string" && phoneCheck.length > 10 ? phoneCheck.trim() : null;
+
+                if (dbPhone !== cleanPhone || !dbLeadId) {
+                    return {
+                        isError: true,
+                        content: [{ 
+                            type: "text", 
+                            text: JSON.stringify({ 
+                                success: false, 
+                                error: "LEAD_IDENTITY_MISMATCH", 
+                                leadId: cleanLeadId 
+                            }) 
+                        }]
+                    };
+                }
+
+                const whereClause = `WHERE o.lead_id = $1 AND l.phone = $2`;
+                const params = [dbLeadId, dbPhone];
+
+                const query = ` 
+                        SELECT 
+                            o.lead_id, o.order_id, o.status, o.total_amount, o.shipping_address, o.created_at,
+                            COALESCE(
+                                json_agg(
+                                    json_build_object(
+                                        'product_id', oi.product_id,
+                                        'product_name', p.name,
+                                        'quantity', oi.quantity,
+                                        'unit_price', oi.unit_price
+                                    )
+                                    ORDER BY oi.order_item_id ASC
+                                ) FILTER (WHERE oi.order_item_id IS NOT NULL), '[]'::json
+                            ) AS items
+                        FROM public.orders o
+                        INNER JOIN public.leads l ON l.id = o.lead_id
+                        LEFT JOIN public.order_items oi ON o.order_id = oi.order_id
+                        LEFT JOIN public.products p ON oi.product_id = p.product_id
+                        ${whereClause}
+                        GROUP BY o.order_id, o.lead_id, o.status, o.total_amount, o.shipping_address, o.created_at
+                        ORDER BY o.created_at DESC, o.order_id DESC
+                        LIMIT 5
+                    `;
+
+                const res = await pool.query(query, params);
+                
+                return { 
+                    isError: false, 
+                    content: [{ 
+                        type: "text", 
+                        text: JSON.stringify({ 
+                            success: true, 
+                            count: res.rows.length, 
+                            orders: res.rows 
+                        }) 
+                    }] 
+                };
+
             } catch (error: unknown) {
-                return { isError: true, content: [{ type: "text", text: `Error in get_lead_orders: Lead ID: ${cleanLeadId}, Phone: ${cleanPhone}` }] };
+                console.error("[MCP get_leads_orders] query failed", {leadId: cleanLeadId, error});
+
+                return { 
+                    isError: true, 
+                    content: [{ 
+                        type: "text", 
+                        text: JSON.stringify({ 
+                            success: false, 
+                            error: "FAILED_TO_FETCH_ORDERS", 
+                            leadId: cleanLeadId 
+                        }) 
+                    }] 
+                };
             }
         }
     );
