@@ -1092,33 +1092,47 @@ function createMcpServer() {
         }
     );
 
-    // 9. Trigger Order Canceled Tool: Cancel a pending/confirmed order, restore stock quantities, and update status to CANCELLED
+    // 9. Trigger Order Cancelled Tool: Cancel a pending/confirmed order, restore stock quantities, and update status to CANCELLED
     server.registerTool(
-        "trigger_order_canceled",
+        "trigger_order_cancelled",
         {
             description: "Cancel a PENDING or CONFIRMED order only, restore stock quantities, and update status to CANCELLED. Never use for PROCESSING, DELIVERED, or CANCELLED orders.",
             inputSchema: {
                 leadId: z.number().int().min(1).describe("The trusted Lead ID from trustedContext.leadId"),
                 orderId: z.number().int().min(1).describe("The order ID to cancel"),
-                reason: z.string().min(3).describe("Reason for cancellation"),
+                reason: z.string().min(10).max(100).describe("Reason for cancellation"),
                 phone: z.string().min(10).max(15).describe("Customer phone number for ownership verification")
 
             }
         },
         async ({ leadId, orderId, reason, phone }) => {
+            const cleanPhone = phone ? phone.trim() : null;
+            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 ? leadId : null;
+            const cleanOrderId = typeof orderId === "number" && Number.isInteger(orderId) && orderId > 0 ? orderId : null;
+            const cleanReason = typeof reason === "string" ? reason.trim() : "";
+
+            if (!cleanPhone || !cleanLeadId || !cleanOrderId || !cleanReason || cleanReason.length < 10) {
+                return {
+                    isError: true,
+                    content: [{
+                        type: "text",
+                        text: JSON.stringify({
+                            success: false,
+                            error: "INVALID_INPUTS",
+                            context: { 
+                                leadId: cleanLeadId, 
+                                orderId: cleanOrderId 
+                            }
+                        })
+                    }]
+                };
+            }
+
             const client = await pool.connect();
+
             try {
-                const cleanPhone = phone?.trim() ? phone.trim() : null;
-
-                const whereClause = cleanPhone
-                    ? `WHERE id = $1 AND phone = $2`
-                    : `WHERE id = $1`;
-                const params = cleanPhone ? [leadId, cleanPhone] : [leadId];
-
-                const cleanReason = reason.trim();
-                if (cleanReason.length < 3) {
-                    throw new Error("A valid cancellation reason is required.");
-                }
+                const whereClause = `WHERE id = $1 AND phone = $2`;
+                const params =[cleanLeadId, cleanPhone];
 
                 await client.query('BEGIN');
 
@@ -1127,71 +1141,217 @@ function createMcpServer() {
                     FROM public.orders o
                     JOIN public.leads l ON l.id = o.lead_id
                     WHERE o.order_id = $1
-                        AND o.lead_id = $2
-                        AND ($3::text IS NULL OR l.phone = $3)
+                        AND o.lead_id = $2 AND l.phone = $3
                     FOR UPDATE OF o`,
-                    [orderId, leadId, cleanPhone]
+                    [cleanOrderId, cleanLeadId, cleanPhone]
                 );
 
                 if (orderRes.rowCount === 0) {
-                    throw new Error(`Order ID ${orderId} not found for this customer or phone mismatch`);
+                    await client.query("ROLLBACK");
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({ 
+                                success: false, 
+                                error: "ORDER_NOT_FOUND", 
+                                context: {
+                                    orderId: cleanOrderId, 
+                                    leadId: cleanLeadId
+                                } 
+                            })
+                        }]
+                    };
                 }
 
                 const order = orderRes.rows[0];
+
                 if (order.status !== 'PENDING' && order.status !== 'CONFIRMED') {
-                    throw new Error(`Cannot automatically cancel order #${orderId} because its status is ${order.status}. Only PENDING or CONFIRMED orders can be canceled automatically; escalate PROCESSING orders via trigger_human_handoff.`);
+                    await client.query("ROLLBACK");
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({
+                                success: false,
+                                error: "ORDER_STATUS_NOT_CANCELABLE",
+                                orderId: cleanOrderId,
+                                context: { 
+                                    leadId: cleanLeadId,
+                                    status: order.status
+                                }
+                            })
+                        }]
+                    };
                 }
+
 
                 // Restore stock quantities in deterministic product_id order to prevent deadlocks
                 const itemsRes = await client.query(
                     'SELECT product_id, quantity FROM public.order_items WHERE order_id = $1 ORDER BY product_id ASC',
-                    [orderId]
+                    [cleanOrderId]
                 );
+
                 if (itemsRes.rowCount === 0) {
-                    throw new Error(`Order #${orderId} has no line items to restore.`);
-                }
+                    await client.query("ROLLBACK");
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({ 
+                                success: false, 
+                                error: "ORDER_HAS_NO_ITEMS", 
+                                context: {
+                                    orderId: cleanOrderId,
+                                    leadId: cleanLeadId 
+                                }
+                            })
+                        }]
+                    };
+                }           
 
                 for (const item of itemsRes.rows) {
                     const stockRes = await client.query(
                         'UPDATE public.products SET stock_quantity = stock_quantity + $1 WHERE product_id = $2',
                         [item.quantity, item.product_id]
                     );
+
                     if (stockRes.rowCount === 0) {
-                        throw new Error(`Product ID ${item.product_id} not found while restoring stock.`);
+                        await client.query("ROLLBACK");
+                        return {
+                            isError: true,
+                            content: [{
+                                type: "text",
+                                text: JSON.stringify({ 
+                                    success: false, 
+                                    error: "STOCK_QUANTITY_NOT_UPDATED", 
+                                    context: { 
+                                        orderId: cleanOrderId,
+                                        leadId: cleanLeadId
+                                    }
+                                })
+                            }]
+                        };
                     }
-                }
+                }                
 
                 // Update order status to CANCELLED (according to order_status_enum)
                 const cancelUpdateRes = await client.query(
                     `UPDATE public.orders
                      SET status = 'CANCELLED'::order_status_enum
                      WHERE order_id = $1 AND lead_id = $2 AND status IN ('PENDING'::order_status_enum, 'CONFIRMED'::order_status_enum)`,
-                    [orderId, leadId]
+                    [cleanOrderId, cleanLeadId]
                 );
+
                 if (cancelUpdateRes.rowCount === 0) {
-                    throw new Error(`Failed to transition order #${orderId} to CANCELLED.`);
-                }
+                    await client.query("ROLLBACK");
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({ 
+                                success: false, 
+                                error: "ORDER_STATUS_NOT_UPDATED", 
+                                context: { 
+                                    orderId: cleanOrderId,
+                                    leadId: cleanLeadId
+                                } 
+                            })
+                        }]
+                    };
+                    
+                }                
 
                 // Update lead status to IN_CONVERSATION unless already locked in HUMAN_HANDOFF
-                await client.query(
+                const updateLeadStatus = await client.query(
                     `UPDATE public.leads
                      SET lead_status = 'IN_CONVERSATION'::lead_status_enum
                       ${whereClause} AND lead_status <> 'HUMAN_HANDOFF'::lead_status_enum`,
                     params
                 );
 
+                if (updateLeadStatus.rowCount === 0) {
+                    await client.query("ROLLBACK");
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({ 
+                                success: false, 
+                                error: "LEAD_STATUS_NOT_UPDATED", 
+                                context: { 
+                                    orderId: cleanOrderId, 
+                                    leadId: cleanLeadId 
+                                }
+                            })
+                        }]
+                    };
+                    
+                }                
+
                 // Automatically record audit log inside the same transaction
-                await client.query(
+                const insertConversationLog = await client.query(
                     `INSERT INTO public.conversation_logs (lead_id, sender, message_content, intent_detected)
                      VALUES ($1, 'BOT'::log_sender_enum, $2, 'ORDER_CANCELED')`,
-                    [order.lead_id, `Order #${orderId} canceled. Reason: ${cleanReason}`]
+                    [order.lead_id, `Order #${cleanOrderId} canceled. Reason: ${cleanReason}`]
                 );
 
+                if (insertConversationLog.rowCount === 0) {
+                    await client.query("ROLLBACK");
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({ 
+                                success: false, 
+                                error: "CHAT_SUMMARY_NOT_UPDATED", 
+                                context: { 
+                                    orderId: cleanOrderId, 
+                                    leadId: cleanLeadId 
+                                }
+                            })
+                        }]
+                    };
+                    
+                }                
+
                 await client.query('COMMIT');
-                return { content: [{ type: "text", text: `Order #${orderId} canceled and stock restored. Reason: ${cleanReason}` }] };
+
+                return { 
+                    isError: false,
+                    content: [{ 
+                        type: "text", 
+                        text: JSON.stringify({ 
+                            success: true, 
+                            message: `Order #${cleanOrderId} canceled and stock restored.` 
+                        })
+                    }] 
+                };
+
             } catch (error: unknown) {
-                await client.query('ROLLBACK');
-                return { isError: true, content: [{ type: "text", text: `Error in trigger_order_canceled: ${String(error)}` }] };
+                console.error("[MCP trigger_order_cancelled] query failed", {leadId: cleanLeadId, error});
+                
+                try {
+                    await client.query('ROLLBACK');
+                } catch (rollbackError) {
+                    console.error("trigger_order_cancelled ROLLBACK failed:", rollbackError);
+                }
+
+                return { 
+                    isError: true, 
+                    content: [{ 
+                        type: "text", 
+                        text: JSON.stringify({ 
+                            success: false, 
+                            error: "ORDER_NOT_CANCELLED", 
+                            context: { 
+                                orderId: cleanOrderId, 
+                                leadId: cleanLeadId 
+                            } 
+                        }) 
+                    }] 
+                };
+
             } finally {
                 client.release();
             }
@@ -1210,19 +1370,20 @@ function createMcpServer() {
             }
         },
         async ({ leadId, phone, reason }) => {
+            const cleanLeadId = leadId ? Number(leadId) : null;
+            const cleanPhone = phone.trim();
+            const cleanReason = reason.trim();
+
+            if (!cleanPhone) {
+                throw new Error("Customer phone number is required.");
+            }
+            if (cleanReason.length < 3) {
+                throw new Error("A clear escalation reason is required.");
+            }
+
             const client = await pool.connect();
+            
             try {
-                const cleanLeadId = leadId ? Number(leadId) : null;
-                const cleanPhone = phone.trim();
-                const cleanReason = reason.trim();
-
-                if (!cleanPhone) {
-                    throw new Error("Customer phone number is required.");
-                }
-                if (cleanReason.length < 3) {
-                    throw new Error("A clear escalation reason is required.");
-                }
-
                 await client.query('BEGIN');
 
                 const whereClause = `WHERE phone = $1 AND id = $2`;
