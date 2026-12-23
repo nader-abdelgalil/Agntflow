@@ -129,6 +129,7 @@ services:
       - net.ipv6.conf.all.disable_ipv6=1
       - net.ipv6.conf.default.disable_ipv6=1
     environment:
+      DB_SSL: false
       DB_HOST: postgres
       DB_PORT: ${POSTGRES_PORT}
       DB_USER: ${MCP_SERVER_DB_USER}
