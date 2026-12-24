@@ -7,6 +7,7 @@ import type { Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import crypto from "crypto";
 import { pool } from "./db.js";
+import { isErrored } from "stream";
 
 const app = express();
 // app.set("trust proxy", 1);
@@ -473,7 +474,7 @@ function createMcpServer() {
                     }] 
                 };
 
-            } catch (error: unknown) {
+            } catch (error: unknown) { 
                 console.error("[MCP get_lead]: query failed", error);
 
                 return { 
@@ -650,19 +651,19 @@ function createMcpServer() {
         {
             description: "Link a customer lead with an available product they expressed interest in",
             inputSchema: {
-                leadId: z.number().int().min(1).describe("Internal database ID of the lead"),
+                leadId: z.number().int().min(1).max(1000000).describe("Internal database ID of the lead"),
                 phone: z.string().min(10).max(15).describe("Primary customer phone number"),
-                productId: z.number().int().min(1).describe("Internal database ID of the product")
+                productId: z.number().int().min(1).max(10000).describe("Internal database ID of the product")
             }
         },
         
         async ({ leadId, phone, productId }) => {
-            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 ? leadId : null;
+            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
 
             const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
             const cleanPhone = trimmedPhone?.length >= 10 && trimmedPhone?.length <= 15 ? trimmedPhone : null; 
 
-            const cleanProductId = typeof productId === "number" && Number.isInteger(productId) && productId > 0 ? productId : null;
+            const cleanProductId = typeof productId === "number" && Number.isInteger(productId) && productId > 0 && productId <= 10000 ? productId : null;
 
             if (!cleanLeadId || !cleanPhone || !cleanProductId) {
                 return {
@@ -671,12 +672,10 @@ function createMcpServer() {
                         type: "text",
                         text: JSON.stringify({
                             success: false,
+                            error: "INVALID_INPUTS",
                             message: "Lead ID, phone, and product ID are required",
-                            context: {
-                                leadId: cleanLeadId || null,
-                                phone: cleanPhone || null,
-                                productId: cleanProductId || null
-                            } 
+                            leadId: cleanLeadId || null,
+                            productId: cleanProductId || null
                         }) 
                     }]
                 }; 
@@ -698,7 +697,8 @@ function createMcpServer() {
                             type: "text", 
                             text: JSON.stringify({ 
                                 success: false, 
-                                message: "Lead not found" 
+                                error: "LEAD_NOT_FOUND",
+                                leadId: cleanLeadId 
                             }) 
                         }] 
                     }; 
@@ -711,7 +711,9 @@ function createMcpServer() {
                             type: "text", 
                             text: JSON.stringify({ 
                                 success: false, 
-                                message: "Product is not available or does not exist" 
+                                error: "PRODUCT_NOT_FOUND",
+                                leadId: cleanLeadId,
+                                productId: cleanProductId
                             }) 
                         }] 
                     };
@@ -723,7 +725,7 @@ function createMcpServer() {
                     ON CONFLICT DO NOTHING
                     RETURNING lead_id, product_id, created_at
                 `;
-                const res = await pool.query(query, [cleanLeadId, cleanProductId]);
+                const res = await pool.query(query, [leadCheck.rows[0].id, prodCheck.rows[0].product_id]);
 
                 if (res.rowCount === 0) {
                     return {
@@ -732,7 +734,9 @@ function createMcpServer() {
                             type: "text",
                             text: JSON.stringify({ 
                                 success: true, 
-                                alreadyExists: true 
+                                alreadyExists: true, 
+                                leadId: cleanLeadId || null,
+                                productId: cleanProductId || null
                             })
                         }]
                     };
@@ -744,13 +748,14 @@ function createMcpServer() {
                         type: "text",
                         text: JSON.stringify({ 
                             success: true, 
-                            interest: res.rows[0]
+                            leadId: res.rows[0].lead_id || null,
+                            productId: res.rows[0].product_id || null
                         })
                     }]
                 };
 
             } catch (error: unknown) {
-                console.error("Error in manage_lead_interest:", error);
+                console.error("[MCP manage_lead_interest]: query failed", error);
 
                 return { 
                     isError: true, 
@@ -758,12 +763,9 @@ function createMcpServer() {
                         type: "text", 
                         text: JSON.stringify({ 
                             success: false, 
-                            message: "Error in update lead interest", 
-                            context: { 
-                                leadId: cleanLeadId, 
-                                phone: cleanPhone, 
-                                productId: cleanProductId 
-                            } 
+                            error: "FAILED_TO_UPDATE_LEAD_INTEREST", 
+                            leadId: cleanLeadId, 
+                            productId: cleanProductId 
                         }) 
                     }] 
                 };
@@ -777,25 +779,25 @@ function createMcpServer() {
         {
             description: "Create a confirmed order transaction, insert line items, deduct stock, update lead status to ORDER_PLACED, and log ORDER_PLACED",
             inputSchema: {
-                idempotencyKey: z.string().min(16).max(128).describe("Unique key per order attempt to prevent duplicate orders on retries"),
-                leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
+                idempotencyKey: z.string().length(128).describe("Unique key per order attempt to prevent duplicate orders on retries"),
+                leadId: z.number().int().min(1).max(1000000).describe("Trusted Lead ID from session context"),
                 phone: z.string().min(10).max(15).describe("Customer phone number"),
-                deliveryAddress: z.string().min(16).max(400).describe("Detailed shipping/delivery address (governorate, area, street, building/landmark)"),
+                deliveryAddress: z.string().min(10).max(400).describe("Detailed shipping/delivery address (governorate, area, street, building/landmark)"),
                 items: z.array(z.object({
-                    productId: z.number().int().min(1).describe("Product ID from catalog"),
+                    productId: z.number().int().min(1).max(1000).describe("Product ID from catalog"),
                     quantity: z.number().int().min(1).max(100).describe("Quantity ordered")
                 })).min(1).max(20).describe("List of ordered items and quantities")
             }
         },
         async ({ leadId, phone, idempotencyKey, deliveryAddress, items }) => {
-            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 ? leadId : null;
+            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
             const cleanItems = Array.isArray(items) && items.length > 0 && items.length <= 20 ? items : null;
 
             const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
             const cleanPhone = trimmedPhone.length >= 10 && trimmedPhone.length <= 15 ? trimmedPhone : null;
 
             const trimmedIdempotencyKey = typeof idempotencyKey === "string" ? idempotencyKey.trim() : "";
-            const cleanIdempotencyKey = trimmedIdempotencyKey.length >= 16 && trimmedIdempotencyKey.length <= 128 ? trimmedIdempotencyKey : null;
+            const cleanIdempotencyKey = trimmedIdempotencyKey.length === 128 ? trimmedIdempotencyKey : null;
 
             const rawAddress = typeof deliveryAddress === "string" ? deliveryAddress : "";
             const cleanAddress = rawAddress
@@ -804,21 +806,19 @@ function createMcpServer() {
                 .trim();
 
             const hasLetters = /[\p{L}]/u.test(cleanAddress);
-            const ValidAddress = cleanAddress.length >= 16 && cleanAddress.length <= 400 && hasLetters;
+            const isValidAddress = cleanAddress.length >= 10 && cleanAddress.length <= 400 && hasLetters;
 
-            if (!cleanLeadId || !cleanPhone || !cleanItems || !ValidAddress || !cleanIdempotencyKey) {
+            if (!cleanLeadId || !cleanPhone || !cleanItems || !isValidAddress || !cleanIdempotencyKey) {
                 return {
                     isError: true,
                     content: [{
                         type: "text",
                         text: JSON.stringify({
                             success: false,
-                            message: "Invalid leadId, phone, deliveryAddress, or idempotencyKey.",
-                            context: {
-                                leadId: cleanLeadId,
-                                phone: cleanPhone,
-                                itemsCount: Array.isArray(items) ? items.length : 0
-                            }
+                            error: "INVALID_INPUTS",
+                            message: "Invalid leadId, phone, deliveryAddress, items, or idempotencyKey.",
+                            leadId: cleanLeadId,
+                            itemsCount: Array.isArray(items) ? items.length : 0
                         })
                     }]
                 };
@@ -826,37 +826,59 @@ function createMcpServer() {
 
             const client = await pool.connect();
             try {
-                await client.query('BEGIN');
-                
+                await client.query("BEGIN");
+
                 // a. Validate lead existence and required customer profile fields
-                const WhereClause = `WHERE id = $1 AND phone = $2`;
-                const params = [cleanLeadId, cleanPhone];
+                const whereClause = "WHERE id = $1 AND phone = $2";
+                const leadRes = await client.query(
+                    `SELECT id, phone, full_name, delivery_address
+                     FROM public.leads
+                     ${whereClause}
+                     LIMIT 1 FOR UPDATE`,
+                    [cleanLeadId, cleanPhone]
+                );
 
-                const leadSql = `SELECT id, phone, full_name, delivery_address FROM public.leads ${WhereClause} LIMIT 1 FOR UPDATE`;
-                
-                const leadRes = await client.query(leadSql, params);
                 if (leadRes.rowCount === 0) {
-                    throw new Error("Lead not found");
-                }
-                const lead = leadRes.rows[0];
-                if (!lead.phone || !lead.id) {
-                    throw new Error("Customer phone, and lead id must be saved before placing an order")
-                }
-                if (!lead.full_name || lead.full_name.trim().split(/\s+/).length < 2) {
-                    throw new Error("Customer full name (first and last name) must be saved before placing an order.");
+                    await client.query("ROLLBACK");
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({
+                                success: false,
+                                error: "LEAD_NOT_FOUND",
+                                leadId: cleanLeadId
+                            })
+                        }]
+                    };
                 }
 
-                // بعد جلب lead وعمل FOR UPDATE عليه، وقبل خصم المخزون:
+                const lead = leadRes.rows[0];
+                if (!lead.phone || !lead.id || !lead.full_name || lead.full_name.trim().split(/\s+/).length < 2) {
+                    await client.query("ROLLBACK");
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({
+                                success: false,
+                                error: "INCOMPLETE_LEAD_PROFILE",
+                                leadId: cleanLeadId
+                            })
+                        }]
+                    };
+                }
+
                 const existingOrderRes = await client.query(
-                `SELECT order_id, status, total_amount, created_at
-                FROM public.orders
-                WHERE lead_id = $1 AND idempotency_key = $2
-                LIMIT 1`,
-                [lead.id, cleanIdempotencyKey]
+                    `SELECT order_id, status, total_amount, created_at
+                     FROM public.orders
+                     WHERE lead_id = $1 AND idempotency_key = $2
+                     LIMIT 1`,
+                    [lead.id, cleanIdempotencyKey]
                 );
 
                 if (existingOrderRes.rowCount && existingOrderRes.rowCount > 0) {
-                    await client.query('COMMIT');
+                    await client.query("COMMIT");
                     return {
                         isError: false,
                         content: [{
@@ -877,132 +899,265 @@ function createMcpServer() {
                 }
                 const sortedEntries = Array.from(mergedMap.entries()).sort(([a], [b]) => a - b);
 
-                // b. Validate product prices and stock from the database (preventing price manipulation by the LLM)
-                let totalAmount = 0;
-                const verifiedItems: Array<{ productId: number; name: string; quantity: number; unitPrice: number }> = [];
+                // b. Validate product prices and stock from the database
+                const verifiedItems: Array<{ productId: number; name: string; quantity: number; unitPrice: string }> = [];
 
                 for (const [productId, quantity] of sortedEntries) {
                     const prodRes = await client.query(
-                        'SELECT product_id, price, stock_quantity, is_available, name FROM public.products WHERE product_id = $1 AND (stock_quantity >= 0) FOR UPDATE',
+                        `SELECT product_id, price::text AS price, stock_quantity, is_available, name
+                         FROM public.products
+                         WHERE product_id = $1 AND stock_quantity >= 0
+                         FOR UPDATE`,
                         [productId]
                     );
+
                     if (prodRes.rowCount === 0 || !prodRes.rows[0].is_available) {
-                        throw new Error(`Product ID ${productId} is unavailable or does not exist.`);
-                    }
-                    const product = prodRes.rows[0];
-                    if (product.stock_quantity < quantity) {
-                        throw new Error(`Insufficient stock for product "${product.name}". Available: ${product.stock_quantity}, Requested: ${quantity}`);
+                        await client.query("ROLLBACK");
+                        return {
+                            isError: true,
+                            content: [{
+                                type: "text",
+                                text: JSON.stringify({
+                                    success: false,
+                                    error: "PRODUCT_UNAVAILABLE",
+                                    leadId: cleanLeadId,
+                                    productId
+                                })
+                            }]
+                        };
                     }
 
-                    const unitPrice = Number(product.price);
-                    totalAmount += unitPrice * quantity;
-                    verifiedItems.push({ productId: product.product_id, name: product.name, quantity, unitPrice });
+                    const product = prodRes.rows[0];
+                    if (product.stock_quantity < quantity) {
+                        await client.query("ROLLBACK");
+                        return {
+                            isError: true,
+                            content: [{
+                                type: "text",
+                                text: JSON.stringify({
+                                    success: false,
+                                    error: "INSUFFICIENT_STOCK",
+                                    leadId: cleanLeadId,
+                                    productId,
+                                    available: product.stock_quantity,
+                                    requested: quantity
+                                })
+                            }]
+                        };
+                    }
 
                     // c. Deduct stock quantity for each product
                     const deductStock = await client.query(
-                        'UPDATE public.products SET stock_quantity = stock_quantity - $1 WHERE product_id = $2',
+                        `UPDATE public.products
+                         SET stock_quantity = stock_quantity - $1
+                         WHERE product_id = $2`,
                         [quantity, productId]
                     );
+
                     if (deductStock.rowCount === 0) {
-                        throw new Error("Stock not deducted")
+                        await client.query("ROLLBACK");
+                        return {
+                            isError: true,
+                            content: [{
+                                type: "text",
+                                text: JSON.stringify({
+                                    success: false,
+                                    error: "STOCK_NOT_DEDUCTED",
+                                    leadId: cleanLeadId,
+                                    productId
+                                })
+                            }]
+                        };
                     }
+
+                    verifiedItems.push({
+                        productId: product.product_id,
+                        name: product.name,
+                        quantity,
+                        unitPrice: product.price
+                    });
                 }
 
-                // d. Insert the order into the orders table and retrieve the generated order ID
-                const orderRes = await client.query(
+                // d. Insert draft order header (total_amount reconciled from order_items in NUMERIC(10, 2))
+                const orderInsertRes = await client.query(
                     `INSERT INTO public.orders (lead_id, status, total_amount, shipping_address, idempotency_key)
-                     VALUES ($1, 'PENDING'::order_status_enum, $2, $3, $4)
-                     RETURNING order_id, status, total_amount, created_at`,
-                    [lead.id, totalAmount, cleanAddress, cleanIdempotencyKey]
+                     VALUES ($1, 'PENDING'::order_status_enum, 0.00, $2, $3)
+                     RETURNING order_id`,
+                    [lead.id, cleanAddress, cleanIdempotencyKey]
                 );
 
-                const order = orderRes.rows[0];
-                if (!order?.order_id) {
-                    throw new Error("Failed to create order record.")
+                const createdOrderId = orderInsertRes.rows[0]?.order_id;
+                if (!createdOrderId) {
+                    await client.query("ROLLBACK");
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({
+                                success: false,
+                                error: "ORDER_NOT_CREATED",
+                                leadId: cleanLeadId
+                            })
+                        }]
+                    };
                 }
 
-                // e. Insert each verified item into the order_items table
+                // e. Insert each verified item with exact NUMERIC unit_price
                 for (const vItem of verifiedItems) {
-                    const updateOrderItems = await client.query(
+                    const itemRes = await client.query(
                         `INSERT INTO public.order_items (order_id, product_id, unit_price, quantity)
-                         VALUES ($1, $2, $3, $4)`,
-                        [order.order_id, vItem.productId, vItem.unitPrice, vItem.quantity]
+                         VALUES ($1, $2, $3::numeric(10,2), $4)`,
+                        [createdOrderId, vItem.productId, vItem.unitPrice, vItem.quantity]
                     );
-                    if (updateOrderItems.rowCount === 0) {
-                        throw new Error("Order items not updated")
+
+                    if (itemRes.rowCount === 0) {
+                        await client.query("ROLLBACK");
+                        return {
+                            isError: true,
+                            content: [{
+                                type: "text",
+                                text: JSON.stringify({
+                                    success: false,
+                                    error: "ORDER_ITEMS_NOT_CREATED",
+                                    leadId: cleanLeadId
+                                })
+                            }]
+                        };
                     }
+                }
+
+                // Reconcile total_amount deterministically inside PostgreSQL as Single Source of Truth
+                const orderTotalRes = await client.query(
+                    `UPDATE public.orders o
+                     SET total_amount = COALESCE((
+                         SELECT SUM(oi.unit_price * oi.quantity)::numeric(10,2)
+                         FROM public.order_items oi
+                         WHERE oi.order_id = o.order_id
+                     ), 0.00)
+                     WHERE o.order_id = $1
+                     RETURNING order_id, status, total_amount, created_at`,
+                    [createdOrderId]
+                );
+
+                const order = orderTotalRes.rows[0];
+                if (!order?.order_id) {
+                    await client.query("ROLLBACK");
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({
+                                success: false,
+                                error: "ORDER_TOTAL_NOT_UPDATED",
+                                leadId: cleanLeadId
+                            })
+                        }]
+                    };
                 }
 
                 // f. Update lead status and delivery address
                 const leadUpdateRes = await client.query(
                     `UPDATE public.leads
                      SET lead_status = 'ORDER_PLACED'::lead_status_enum, delivery_address = $3
-                     ${WhereClause} AND lead_status <> 'HUMAN_HANDOFF'::lead_status_enum`,
+                     ${whereClause} AND lead_status <> 'HUMAN_HANDOFF'::lead_status_enum`,
                     [lead.id, lead.phone, cleanAddress]
                 );
-                
+
                 if (leadUpdateRes.rowCount === 0) {
-                    throw new Error("Lead not found, phone mismatch, or protected status")
+                    await client.query("ROLLBACK");
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({
+                                success: false,
+                                error: "LEAD_STATUS_NOT_UPDATED",
+                                leadId: cleanLeadId
+                            })
+                        }]
+                    };
                 }
 
                 // g. Deterministically log ORDER_PLACED inside the same transaction
                 const itemsSummary = verifiedItems
                     .map((i) => `${i.quantity}x ${i.name} (${i.unitPrice} EGP)`)
                     .join(", ");
-                const content = `Order #${order.order_id} placed. Lead ID: ${lead.id}. Items: ${itemsSummary}. Subtotal: ${totalAmount} EGP. Address: ${cleanAddress}`;
+                const content = `Order #${order.order_id} placed. Lead ID: ${lead.id}. Items: ${itemsSummary}. Subtotal: ${order.total_amount} EGP.`;
 
                 const updateSummary = await client.query(
                     `INSERT INTO public.conversation_logs (lead_id, sender, message_content, intent_detected)
                      VALUES ($1, 'BOT'::log_sender_enum, $2, 'ORDER_PLACED')`,
                     [lead.id, content]
                 );
+
                 if (updateSummary.rowCount === 0) {
-                    throw new Error("Summary not updated ")
+                    await client.query("ROLLBACK");
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({
+                                success: false,
+                                error: "LEAD_SUMMARY_NOT_UPDATED",
+                                leadId: cleanLeadId
+                            })
+                        }]
+                    };
                 }
 
-                await client.query('COMMIT');
+                await client.query("COMMIT");
                 return {
+                    isError: false,
                     content: [{
                         type: "text",
-                        text: JSON.stringify({ 
-                            success: true, 
-                            order, 
-                            itemsCount: verifiedItems.length 
+                        text: JSON.stringify({
+                            success: true,
+                            order,
+                            itemsCount: verifiedItems.length
                         })
                     }]
                 };
+
             } catch (error: unknown) {
                 try {
-                    await client.query('ROLLBACK');
+                    await client.query("ROLLBACK");
                 } catch (rollbackError) {
-                    console.error("trigger_order_placed ROLLBACK failed:", rollbackError);
+                    console.error("[MCP trigger_order_placed]: ROLLBACK failed:", rollbackError);
                 }
-                
-                console.warn("trigger_order_placed RollBacked");
-                console.error("error in trigger_order_placed", error);
 
-                return { 
-                    isError: true, 
-                    content: [{ 
-                        type: "text", 
-                        text: JSON.stringify({ 
-                            success: false, 
-                            message: "Failed to place order", 
-                            context: { 
-                                leadId: cleanLeadId, 
-                                phone: cleanPhone,
-                                itemsCount: cleanItems ? cleanItems.length : 0
-                            } 
-                        }) 
-                    }] 
+                const pgCode =
+                    typeof error === "object" && error !== null && "code" in error
+                        ? String((error as { code?: unknown }).code)
+                        : undefined;
+
+                if (pgCode === "23505") {
+                    console.error(
+                        "[MCP trigger_order_placed]: idempotency conflict (23505) — defer distributed lock/cache to Redis",
+                        { leadId: cleanLeadId, idempotencyKey: cleanIdempotencyKey }
+                    );
+                } else {
+                    console.error("[MCP trigger_order_placed]: query failed", error);
+                }
+
+                return {
+                    isError: true,
+                    content: [{
+                        type: "text",
+                        text: JSON.stringify({
+                            success: false,
+                            error: "FAILED_TO_PLACE_ORDER",
+                            leadId: cleanLeadId,
+                            itemsCount: cleanItems ? cleanItems.length : 0
+                        })
+                    }]
                 };
-
             } finally {
                 client.release();
             }
         }
     );
 
+    
     // 8. Get Lead Orders Tool: Fetch order history and line items scoped to verified leadId + phone
     server.registerTool(
         "get_lead_orders",
