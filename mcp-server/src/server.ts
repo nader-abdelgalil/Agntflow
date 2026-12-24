@@ -7,18 +7,21 @@ import type { Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import crypto from "crypto";
 import { pool } from "./db.js";
-import { isErrored } from "stream";
 
 const app = express();
 // app.set("trust proxy", 1);
 app.use(express.json({ limit: "1mb" }));
 
+app.get("/health", (_req, res) => {
+    res.status(200).json({ ok: true });
+});
+
 const extractApiKey = (req: Request): string | undefined => {
     const headerKey = req.headers["x-mcp-api-key"];
     if (typeof headerKey === "string") {
-        const trimmedHeaderKey = headerKey.trim();
-        if (trimmedHeaderKey.length === 64) {
-            return trimmedHeaderKey;
+        const rawHeaderKey = headerKey.trim();
+        if (rawHeaderKey.length === 64) {
+            return rawHeaderKey;
         }
     }
 
@@ -36,13 +39,9 @@ const extractApiKey = (req: Request): string | undefined => {
 
 // 1. Middleware to authenticate incoming requests using the MCP API Key
 const authenticateMCP = (req: Request, res: Response, next: NextFunction): void => {
-    if (req.path === "/health") {
-        return next();
-    }
-
     const MCP_API_KEY = process.env.MCP_API_KEY ? process.env.MCP_API_KEY : "";
-    const trimmedAPIKEY = MCP_API_KEY ? MCP_API_KEY.trim() : "";
-    const cleanAPIKey = trimmedAPIKEY && trimmedAPIKEY.length === 64 ? trimmedAPIKEY : null;
+    const rawAPIKEY = MCP_API_KEY ? MCP_API_KEY.trim() : "";
+    const cleanAPIKey = rawAPIKEY && rawAPIKEY.length === 64 ? rawAPIKEY : null;
 
     if (!cleanAPIKey) {
         console.warn("[MCP Auth] Server Security Error: MCP API Key is not configured.")
@@ -57,7 +56,7 @@ const authenticateMCP = (req: Request, res: Response, next: NextFunction): void 
         return;
     }
 
-    const expectedHash = crypto.createHash("sha256").update(trimmedAPIKEY, "utf8").digest();
+    const expectedHash = crypto.createHash("sha256").update(rawAPIKEY, "utf8").digest();
     const providedHash = crypto.createHash("sha256").update(providedKey, "utf8").digest();
 
     if (!crypto.timingSafeEqual(expectedHash, providedHash)) {
@@ -69,12 +68,7 @@ const authenticateMCP = (req: Request, res: Response, next: NextFunction): void 
     next();
 };
 
-app.use(authenticateMCP);
-
-app.get("/health", (_req, res) => {
-    res.status(200).json({ ok: true });
-});
-
+app.use("/mcp", authenticateMCP);
 
 function createMcpServer() {
     const server = new McpServer({
@@ -94,14 +88,14 @@ function createMcpServer() {
             }
         },
         async ({ phone, fullName, userName }) => {
-            const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
-            const cleanPhone = trimmedPhone?.length >= 10 && trimmedPhone?.length <= 15 ? trimmedPhone : null; 
+            const rawPhone = typeof phone === "string" ? phone.trim() : "";
+            const cleanPhone = rawPhone.length >= 10 && rawPhone.length <= 15 ? rawPhone : null; 
             
-            const trimmedFullName = typeof fullName === "string" ? fullName.trim() : "";
-            const cleanFullName = trimmedFullName.length >= 6 && trimmedFullName.length <= 100 ? trimmedFullName : null; 
+            const rawFullName = typeof fullName === "string" ? fullName.trim() : "";
+            const cleanFullName = rawFullName.length >= 6 && rawFullName.length <= 100 ? rawFullName : null; 
 
-            const trimmedUserName = typeof userName === "string" ? userName.trim() : "";
-            const cleanUserName = trimmedUserName.length >= 6 && trimmedUserName.length <= 100 ? trimmedUserName : null; 
+            const rawUserName = typeof userName === "string" ? userName.trim() : "";
+            const cleanUserName = rawUserName.length >= 6 && rawUserName.length <= 100 ? rawUserName : null; 
 
             if (!cleanPhone) {
                 return {
@@ -151,13 +145,13 @@ function createMcpServer() {
                         type: "text", 
                         text: JSON.stringify({
                             success: true,
-                            leadId: res.rows[0]?.id || null
+                            leadId: res.rows[0]?.id ?? null
                         }) 
                     }] 
                 };
 
             } catch (error: unknown) {
-                console.error("[MCP upsert_lead]: query failed", error);
+                console.error("[MCP upsert_lead]: query failed", { phone: cleanPhone || null, error } );
 
                 return {
                     isError: true,
@@ -190,8 +184,8 @@ function createMcpServer() {
         async ({ leadId, phone, fullName, email, secondaryPhone, deliveryAddress }) => {
             const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
 
-            const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
-            const cleanPhone = trimmedPhone?.length >= 10 && trimmedPhone?.length <= 15 ? trimmedPhone : null; 
+            const rawPhone = typeof phone === "string" ? phone.trim() : "";
+            const cleanPhone = rawPhone.length >= 10 && rawPhone.length <= 15 ? rawPhone : null; 
             
             if (!cleanPhone || !cleanLeadId) {
                 return {
@@ -202,7 +196,7 @@ function createMcpServer() {
                             success: false, 
                             error: "INVALID_INPUTS",
                             message: "Valid phone and lead ID are required",
-                            leadId: cleanLeadId || null 
+                            leadId: cleanLeadId ?? null 
                         }) 
                     }]
                 };
@@ -222,8 +216,15 @@ function createMcpServer() {
                     ? rawSecondaryPhone
                     : null;
 
-            const rawDeliveryAddress = typeof deliveryAddress === "string" ? deliveryAddress.trim() : "";
-            const cleanDeliveryAddress = rawDeliveryAddress.length >= 10 && rawDeliveryAddress.length <= 400 ? rawDeliveryAddress : null; 
+            const rawAddress = typeof deliveryAddress === "string" ? deliveryAddress : "";
+            const cleanAddress = rawAddress
+                .replace(/[\u0000-\u001F\u007F]/g, " ")
+                .replace(/\s+/g, " ")
+                .trim();
+
+            const hasLetters = /[\p{L}]/u.test(cleanAddress);
+            const isValidAddress = cleanAddress.length >= 10 && cleanAddress.length <= 400 && hasLetters;
+            const cleanDeliveryAddress = isValidAddress ? cleanAddress : null;
 
             const validationMessage = hasInvalidEmail
                     ? "Invalid email format"
@@ -242,7 +243,7 @@ function createMcpServer() {
                             success: false, 
                             error: "VALIDATION_ERROR",
                             message: validationMessage || null,
-                            leadId: cleanLeadId
+                            leadId: cleanLeadId ?? null
                         })
                     }]
                 };
@@ -272,7 +273,7 @@ function createMcpServer() {
                             text: JSON.stringify({ 
                                 success: false, 
                                 error: "LEAD_NOT_FOUND",
-                                leadId: cleanLeadId || null
+                                leadId: cleanLeadId ?? null
                             }) 
                         }] 
                     };
@@ -284,13 +285,13 @@ function createMcpServer() {
                         type: "text", 
                         text: JSON.stringify({ 
                             success: true, 
-                            leadId: res.rows[0]?.id || null
+                            leadId: res.rows[0]?.id ?? null
                         }) 
                     }] 
                 };
 
             } catch (error: unknown) {
-                console.error("[MCP update_lead_info]: query failed", error);
+                console.error("[MCP update_lead_info]: query failed", { leadId: cleanLeadId ?? null, error } );
 
                 return { 
                     isError: true, 
@@ -299,7 +300,7 @@ function createMcpServer() {
                         text: JSON.stringify({ 
                             success: false, 
                             error: "FAILED_TO_UPDATE_LEAD_INFO", 
-                            leadId: cleanLeadId || null
+                            leadId: cleanLeadId ?? null
                         }) 
                     }] 
                 };
@@ -324,8 +325,8 @@ function createMcpServer() {
         async ({ leadId, phone, status }) => {
             const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
 
-            const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
-            const cleanPhone = trimmedPhone?.length >= 10 && trimmedPhone?.length <= 15 ? trimmedPhone : null; 
+            const rawPhone = typeof phone === "string" ? phone.trim() : "";
+            const cleanPhone = rawPhone.length >= 10 && rawPhone.length <= 15 ? rawPhone : null; 
 
             const cleanStatus = typeof status === "string" ? status.trim() : null;
 
@@ -338,7 +339,7 @@ function createMcpServer() {
                             success: false, 
                             error: "INVALID_INPUTS", 
                             message: "Valid leadId, phone, and status are required",
-                            leadId: cleanLeadId || null, 
+                            leadId: cleanLeadId ?? null, 
                         }) 
                     }]
                 };
@@ -369,7 +370,7 @@ function createMcpServer() {
                             text: JSON.stringify({ 
                                 success: false, 
                                 error: "STATUS_NOT_UPDATED_OR_RESERVED",
-                                leadId: cleanLeadId || null
+                                leadId: cleanLeadId ?? null
                             })
                         }]
                     };
@@ -381,13 +382,13 @@ function createMcpServer() {
                         type: "text", 
                         text: JSON.stringify({ 
                             success: true, 
-                            leadId: res.rows[0]?.id || null
+                            leadId: res.rows[0]?.id ?? null
                         }) 
                     }] 
                 };
 
             } catch (error: unknown) {
-                console.error("[MCP update_lead_status]: query failed", error);
+                console.error("[MCP update_lead_status]: query failed", { leadId: cleanLeadId ?? null, error } );
 
                 return { 
                     isError: true, 
@@ -396,7 +397,7 @@ function createMcpServer() {
                         text: JSON.stringify({
                             success: false, 
                             error: "FAILED_TO_UPDATE_LEAD_STATUS",
-                            leadId: cleanLeadId, 
+                            leadId: cleanLeadId ?? null, 
                             status: cleanStatus 
                         })
                     }] 
@@ -418,8 +419,8 @@ function createMcpServer() {
         async ({ leadId, phone }) => {
             const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
 
-            const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
-            const cleanPhone = trimmedPhone?.length >= 10 && trimmedPhone?.length <= 15 ? trimmedPhone : null; 
+            const rawPhone = typeof phone === "string" ? phone.trim() : "";
+            const cleanPhone = rawPhone.length >= 10 && rawPhone.length <= 15 ? rawPhone : null; 
 
             if (!cleanPhone || !cleanLeadId) {
                 return { 
@@ -430,7 +431,7 @@ function createMcpServer() {
                             success: false, 
                             error: "INVALID_INPUTS",
                             message: "Valid phone number and lead ID are required", 
-                            leadId: cleanLeadId || null
+                            leadId: cleanLeadId ?? null
                         }) 
                     }] 
                 };
@@ -457,7 +458,7 @@ function createMcpServer() {
                             text: JSON.stringify({ 
                                 success: false, 
                                 error: "LEAD_NOT_FOUND", 
-                                leadId: cleanLeadId || null
+                                leadId: cleanLeadId ?? null
                             }) 
                         }] 
                     };
@@ -470,12 +471,13 @@ function createMcpServer() {
                         text: JSON.stringify({ 
                             success: true, 
                             lead: res.rows[0],
+                            leadId: cleanLeadId ?? null
                         }) 
                     }] 
                 };
 
             } catch (error: unknown) { 
-                console.error("[MCP get_lead]: query failed", error);
+                console.error("[MCP get_lead]: query failed", { leadId: cleanLeadId ?? null, error } );
 
                 return { 
                     isError: true, 
@@ -484,7 +486,7 @@ function createMcpServer() {
                         text: JSON.stringify({
                             success: false, 
                             error: "FAILED_TO_GET_LEAD", 
-                            leadId: cleanLeadId || null
+                            leadId: cleanLeadId ?? null
                         }) 
                     }] 
                 };
@@ -506,8 +508,8 @@ function createMcpServer() {
         async ({ leadId, phone, query }) => {
             const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
 
-            const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
-            const cleanPhone = trimmedPhone?.length >= 10 && trimmedPhone?.length <= 15 ? trimmedPhone : null; 
+            const rawPhone = typeof phone === "string" ? phone.trim() : "";
+            const cleanPhone = rawPhone.length >= 10 && rawPhone.length <= 15 ? rawPhone : null; 
 
             if (!cleanPhone || !cleanLeadId ) {
                 return {
@@ -518,14 +520,14 @@ function createMcpServer() {
                             success: false, 
                             error: "INVALID_INPUTS",
                             message: "Valid lead ID and phone are required", 
-                            leadId: cleanLeadId || null
+                            leadId: cleanLeadId ?? null
                         }) 
                     }]
                 
                 };
             }
 
-            const trimmedQuery = query?.toLowerCase().trim() ?? "";
+            const rawQuery = query?.toLowerCase().trim() ?? "";
 
             const pattern = [
                 "كسبت", "اربح", "مسابقة", "جائزة",
@@ -535,12 +537,12 @@ function createMcpServer() {
             ];
             const specialChars = ["\\", "%", "_", "[", "]", ")", "{", ";", "&", "@", "|", "`"];
 
-            const hasBlockedPattern = pattern.some(kw => trimmedQuery.includes(kw.toLowerCase()));
-            const hasSpecialChars = specialChars.some(ch => trimmedQuery.includes(ch));
+            const hasBlockedPattern = pattern.some(kw => rawQuery.includes(kw.toLowerCase()));
+            const hasSpecialChars = specialChars.some(ch => rawQuery.includes(ch));
 
             const escapedQuery = (hasBlockedPattern || hasSpecialChars)
                 ? ""
-                : trimmedQuery;            
+                : rawQuery;            
             
             const secureQuery = escapedQuery.length > 0 && escapedQuery.length <= 300 ? `%${escapedQuery}%` : null;
 
@@ -567,7 +569,7 @@ function createMcpServer() {
                                 text: JSON.stringify({
                                     success: false,
                                     error: "PRODUCT_NOT_FOUND",
-                                    leadId: cleanLeadId
+                                    leadId: cleanLeadId ?? null
                                 })
                             }]
                         };
@@ -580,7 +582,7 @@ function createMcpServer() {
                             text: JSON.stringify({ 
                                 success: true, 
                                 products: res.rows,
-                                leadId: cleanLeadId
+                                leadId: cleanLeadId ?? null
                             }) 
                         }]
                     };
@@ -607,7 +609,7 @@ function createMcpServer() {
                                 text: JSON.stringify({
                                     success: false,
                                     error: "PRODUCT_NOT_FOUND",
-                                    leadId: cleanLeadId
+                                    leadId: cleanLeadId ?? null
                                 })
                             }]
                         };
@@ -620,14 +622,14 @@ function createMcpServer() {
                             text: JSON.stringify({ 
                                 success: true, 
                                 products: res.rows,
-                                leadId: cleanLeadId
+                                leadId: cleanLeadId ?? null
                             }) 
                         }]
                     };
                 }
 
             } catch (error: unknown) {
-                console.error("[MCP search_product]: query failed", secureQuery, error);
+                console.error("[MCP search_product]: query failed", { leadId: cleanLeadId ?? null, query: secureQuery, error } );
             
                 return { 
                     isError: true, 
@@ -636,7 +638,7 @@ function createMcpServer() {
                         text: JSON.stringify({
                             success: false, 
                             error: "FAILED_TO_SEARCH_PRODUCT", 
-                            leadId: cleanLeadId, 
+                            leadId: cleanLeadId ?? null, 
                             query: secureQuery
                         }) 
                     }] 
@@ -660,8 +662,8 @@ function createMcpServer() {
         async ({ leadId, phone, productId }) => {
             const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
 
-            const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
-            const cleanPhone = trimmedPhone?.length >= 10 && trimmedPhone?.length <= 15 ? trimmedPhone : null; 
+            const rawPhone = typeof phone === "string" ? phone.trim() : "";
+            const cleanPhone = rawPhone.length >= 10 && rawPhone.length <= 15 ? rawPhone : null; 
 
             const cleanProductId = typeof productId === "number" && Number.isInteger(productId) && productId > 0 && productId <= 10000 ? productId : null;
 
@@ -674,8 +676,8 @@ function createMcpServer() {
                             success: false,
                             error: "INVALID_INPUTS",
                             message: "Lead ID, phone, and product ID are required",
-                            leadId: cleanLeadId || null,
-                            productId: cleanProductId || null
+                            leadId: cleanLeadId ?? null,
+                            productId: cleanProductId ?? null
                         }) 
                     }]
                 }; 
@@ -698,7 +700,7 @@ function createMcpServer() {
                             text: JSON.stringify({ 
                                 success: false, 
                                 error: "LEAD_NOT_FOUND",
-                                leadId: cleanLeadId 
+                                leadId: cleanLeadId ?? null
                             }) 
                         }] 
                     }; 
@@ -712,8 +714,8 @@ function createMcpServer() {
                             text: JSON.stringify({ 
                                 success: false, 
                                 error: "PRODUCT_NOT_FOUND",
-                                leadId: cleanLeadId,
-                                productId: cleanProductId
+                                leadId: cleanLeadId ?? null,
+                                productId: cleanProductId ?? null
                             }) 
                         }] 
                     };
@@ -735,8 +737,8 @@ function createMcpServer() {
                             text: JSON.stringify({ 
                                 success: true, 
                                 alreadyExists: true, 
-                                leadId: cleanLeadId || null,
-                                productId: cleanProductId || null
+                                leadId: cleanLeadId ?? null,
+                                productId: cleanProductId ?? null
                             })
                         }]
                     };
@@ -748,14 +750,14 @@ function createMcpServer() {
                         type: "text",
                         text: JSON.stringify({ 
                             success: true, 
-                            leadId: res.rows[0].lead_id || null,
-                            productId: res.rows[0].product_id || null
+                            leadId: res.rows[0].lead_id ?? null,
+                            productId: res.rows[0].product_id ?? null
                         })
                     }]
                 };
 
             } catch (error: unknown) {
-                console.error("[MCP manage_lead_interest]: query failed", error);
+                console.error("[MCP manage_lead_interest]: query failed", { leadId: cleanLeadId ?? null, error } );
 
                 return { 
                     isError: true, 
@@ -764,8 +766,8 @@ function createMcpServer() {
                         text: JSON.stringify({ 
                             success: false, 
                             error: "FAILED_TO_UPDATE_LEAD_INTEREST", 
-                            leadId: cleanLeadId, 
-                            productId: cleanProductId 
+                            leadId: cleanLeadId ?? null, 
+                            productId: cleanProductId ?? null
                         }) 
                     }] 
                 };
@@ -793,11 +795,11 @@ function createMcpServer() {
             const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
             const cleanItems = Array.isArray(items) && items.length > 0 && items.length <= 20 ? items : null;
 
-            const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
-            const cleanPhone = trimmedPhone.length >= 10 && trimmedPhone.length <= 15 ? trimmedPhone : null;
+            const rawPhone = typeof phone === "string" ? phone.trim() : "";
+            const cleanPhone = rawPhone.length >= 10 && rawPhone.length <= 15 ? rawPhone : null;
 
-            const trimmedIdempotencyKey = typeof idempotencyKey === "string" ? idempotencyKey.trim() : "";
-            const cleanIdempotencyKey = trimmedIdempotencyKey.length === 128 ? trimmedIdempotencyKey : null;
+            const rawIdempotencyKey = typeof idempotencyKey === "string" ? idempotencyKey.trim() : "";
+            const cleanIdempotencyKey = rawIdempotencyKey.length === 128 ? rawIdempotencyKey : null;
 
             const rawAddress = typeof deliveryAddress === "string" ? deliveryAddress : "";
             const cleanAddress = rawAddress
@@ -807,8 +809,9 @@ function createMcpServer() {
 
             const hasLetters = /[\p{L}]/u.test(cleanAddress);
             const isValidAddress = cleanAddress.length >= 10 && cleanAddress.length <= 400 && hasLetters;
+            const cleanDeliveryAddress = isValidAddress ? cleanAddress : null;
 
-            if (!cleanLeadId || !cleanPhone || !cleanItems || !isValidAddress || !cleanIdempotencyKey) {
+            if (!cleanLeadId || !cleanPhone || !cleanItems || !cleanDeliveryAddress || !cleanIdempotencyKey) {
                 return {
                     isError: true,
                     content: [{
@@ -817,7 +820,7 @@ function createMcpServer() {
                             success: false,
                             error: "INVALID_INPUTS",
                             message: "Invalid leadId, phone, deliveryAddress, items, or idempotencyKey.",
-                            leadId: cleanLeadId,
+                            leadId: cleanLeadId ?? null,
                             itemsCount: Array.isArray(items) ? items.length : 0
                         })
                     }]
@@ -847,7 +850,7 @@ function createMcpServer() {
                             text: JSON.stringify({
                                 success: false,
                                 error: "LEAD_NOT_FOUND",
-                                leadId: cleanLeadId
+                                leadId: cleanLeadId ?? null
                             })
                         }]
                     };
@@ -863,7 +866,7 @@ function createMcpServer() {
                             text: JSON.stringify({
                                 success: false,
                                 error: "INCOMPLETE_LEAD_PROFILE",
-                                leadId: cleanLeadId
+                                leadId: cleanLeadId ?? null
                             })
                         }]
                     };
@@ -886,7 +889,8 @@ function createMcpServer() {
                             text: JSON.stringify({
                                 success: true,
                                 idempotentReplay: true,
-                                order: existingOrderRes.rows[0]
+                                order: existingOrderRes.rows[0],
+                                leadId: cleanLeadId ?? null
                             })
                         }]
                     };
@@ -920,8 +924,8 @@ function createMcpServer() {
                                 text: JSON.stringify({
                                     success: false,
                                     error: "PRODUCT_UNAVAILABLE",
-                                    leadId: cleanLeadId,
-                                    productId
+                                    leadId: cleanLeadId ?? null,
+                                    productId: productId ?? null
                                 })
                             }]
                         };
@@ -937,8 +941,8 @@ function createMcpServer() {
                                 text: JSON.stringify({
                                     success: false,
                                     error: "INSUFFICIENT_STOCK",
-                                    leadId: cleanLeadId,
-                                    productId,
+                                    leadId: cleanLeadId ?? null,
+                                    productId: productId ?? null,
                                     available: product.stock_quantity,
                                     requested: quantity
                                 })
@@ -963,8 +967,8 @@ function createMcpServer() {
                                 text: JSON.stringify({
                                     success: false,
                                     error: "STOCK_NOT_DEDUCTED",
-                                    leadId: cleanLeadId,
-                                    productId
+                                    leadId: cleanLeadId ?? null,
+                                    productId: productId ?? null
                                 })
                             }]
                         };
@@ -983,7 +987,7 @@ function createMcpServer() {
                     `INSERT INTO public.orders (lead_id, status, total_amount, shipping_address, idempotency_key)
                      VALUES ($1, 'PENDING'::order_status_enum, 0.00, $2, $3)
                      RETURNING order_id`,
-                    [lead.id, cleanAddress, cleanIdempotencyKey]
+                    [lead.id, cleanDeliveryAddress, cleanIdempotencyKey]
                 );
 
                 const createdOrderId = orderInsertRes.rows[0]?.order_id;
@@ -996,7 +1000,7 @@ function createMcpServer() {
                             text: JSON.stringify({
                                 success: false,
                                 error: "ORDER_NOT_CREATED",
-                                leadId: cleanLeadId
+                                leadId: cleanLeadId ?? null
                             })
                         }]
                     };
@@ -1019,7 +1023,7 @@ function createMcpServer() {
                                 text: JSON.stringify({
                                     success: false,
                                     error: "ORDER_ITEMS_NOT_CREATED",
-                                    leadId: cleanLeadId
+                                    leadId: cleanLeadId ?? null
                                 })
                             }]
                         };
@@ -1049,7 +1053,7 @@ function createMcpServer() {
                             text: JSON.stringify({
                                 success: false,
                                 error: "ORDER_TOTAL_NOT_UPDATED",
-                                leadId: cleanLeadId
+                                leadId: cleanLeadId ?? null
                             })
                         }]
                     };
@@ -1060,7 +1064,7 @@ function createMcpServer() {
                     `UPDATE public.leads
                      SET lead_status = 'ORDER_PLACED'::lead_status_enum, delivery_address = $3
                      ${whereClause} AND lead_status <> 'HUMAN_HANDOFF'::lead_status_enum`,
-                    [lead.id, lead.phone, cleanAddress]
+                    [lead.id, lead.phone, cleanDeliveryAddress]
                 );
 
                 if (leadUpdateRes.rowCount === 0) {
@@ -1072,7 +1076,7 @@ function createMcpServer() {
                             text: JSON.stringify({
                                 success: false,
                                 error: "LEAD_STATUS_NOT_UPDATED",
-                                leadId: cleanLeadId
+                                leadId: cleanLeadId ?? null
                             })
                         }]
                     };
@@ -1099,7 +1103,7 @@ function createMcpServer() {
                             text: JSON.stringify({
                                 success: false,
                                 error: "LEAD_SUMMARY_NOT_UPDATED",
-                                leadId: cleanLeadId
+                                leadId: cleanLeadId ?? null
                             })
                         }]
                     };
@@ -1112,6 +1116,7 @@ function createMcpServer() {
                         type: "text",
                         text: JSON.stringify({
                             success: true,
+                            leadId: cleanLeadId ?? null,
                             order,
                             itemsCount: verifiedItems.length
                         })
@@ -1122,7 +1127,7 @@ function createMcpServer() {
                 try {
                     await client.query("ROLLBACK");
                 } catch (rollbackError) {
-                    console.error("[MCP trigger_order_placed]: ROLLBACK failed:", rollbackError);
+                    console.error("[MCP trigger_order_placed]: ROLLBACK failed:", { leadId: cleanLeadId ?? null, rollbackError } );
                 }
 
                 const pgCode =
@@ -1136,7 +1141,7 @@ function createMcpServer() {
                         { leadId: cleanLeadId, idempotencyKey: cleanIdempotencyKey }
                     );
                 } else {
-                    console.error("[MCP trigger_order_placed]: query failed", error);
+                    console.error("[MCP trigger_order_placed]: query failed", { leadId: cleanLeadId ?? null, error } );
                 }
 
                 return {
@@ -1146,7 +1151,7 @@ function createMcpServer() {
                         text: JSON.stringify({
                             success: false,
                             error: "FAILED_TO_PLACE_ORDER",
-                            leadId: cleanLeadId,
+                            leadId: cleanLeadId ?? null,
                             itemsCount: cleanItems ? cleanItems.length : 0
                         })
                     }]
@@ -1164,15 +1169,15 @@ function createMcpServer() {
         {
             description: "Fetch order history and line items for a verified customer lead",
             inputSchema: {
-                leadId: z.number().int().min(1).describe("The internal database ID of the lead"),
+                leadId: z.number().int().min(1).max(1000000).describe("The internal database ID of the lead"),
                 phone: z.string().min(10).max(15).describe("Customer phone number for ownership verification")
             }
         },
         async ({ leadId, phone }) => {
-            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 ? leadId : null;
+            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
 
-            const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
-            const cleanPhone = trimmedPhone?.length >= 10 && trimmedPhone?.length <= 15 ? trimmedPhone : null; 
+            const rawPhone = typeof phone === "string" ? phone.trim() : "";
+            const cleanPhone = rawPhone.length >= 10 && rawPhone.length <= 15 ? rawPhone : null; 
 
 
 
@@ -1183,11 +1188,9 @@ function createMcpServer() {
                         type: "text",
                         text: JSON.stringify({
                             success: false,
-                            message: "Lead ID and phone are required",
-                            context: {
-                                leadId: cleanLeadId || null,
-                                phone: cleanPhone || null
-                            } 
+                            error: "INVALID_INPUTS",
+                            message: "Valid lead ID and phone are required",
+                            leadId: cleanLeadId ?? null
                         }) 
                     }]
                 }; 
@@ -1207,7 +1210,7 @@ function createMcpServer() {
                             text: JSON.stringify({ 
                                 success: false, 
                                 error: "LEAD_NOT_FOUND", 
-                                leadId: cleanLeadId 
+                                leadId: cleanLeadId ?? null
                             }) 
                         }]
                     };
@@ -1216,7 +1219,7 @@ function createMcpServer() {
                 const leadIdCheck = leadCheck.rows[0].id;
                 const phoneCheck = leadCheck.rows[0].phone;
 
-                const dbLeadId = typeof leadIdCheck === "number" && Number.isInteger(leadIdCheck) && leadIdCheck > 0 ? leadIdCheck : null;
+                const dbLeadId = typeof leadIdCheck === "number" && Number.isInteger(leadIdCheck) && leadIdCheck > 0 && leadIdCheck <= 1000000 ? leadIdCheck : null;
                 const dbPhone = typeof phoneCheck === "string" ? phoneCheck.trim() : "";
                 const cleanDbPhone = dbPhone.length >= 10  && dbPhone.length <= 15 ? dbPhone : null;
 
@@ -1228,7 +1231,7 @@ function createMcpServer() {
                             text: JSON.stringify({ 
                                 success: false, 
                                 error: "LEAD_IDENTITY_MISMATCH", 
-                                leadId: cleanLeadId 
+                                leadId: cleanLeadId ?? null
                             }) 
                         }]
                     };
@@ -1263,6 +1266,21 @@ function createMcpServer() {
 
                 const res = await pool.query(query, params);
                 
+                if (res.rowCount === 0) {
+                    return {
+                        isError: false,
+                        content: [{
+                            type: "text", 
+                            text: JSON.stringify({
+                                success: true,
+                                count: 0,
+                                orders: [],
+                                leadId: dbLeadId ?? null
+                            })
+                        }]
+                    };
+                }
+
                 return { 
                     isError: false, 
                     content: [{ 
@@ -1270,13 +1288,14 @@ function createMcpServer() {
                         text: JSON.stringify({ 
                             success: true, 
                             count: res.rows.length, 
-                            orders: res.rows 
+                            orders: res.rows,
+                            leadId: dbLeadId ?? null
                         }) 
                     }] 
                 };
 
             } catch (error: unknown) {
-                console.error("[MCP get_leads_orders] query failed", {leadId: cleanLeadId, error});
+                console.error("[MCP get_leads_orders] query failed", { leadId: cleanLeadId ?? null, error } );
 
                 return { 
                     isError: true, 
@@ -1285,7 +1304,7 @@ function createMcpServer() {
                         text: JSON.stringify({ 
                             success: false, 
                             error: "FAILED_TO_FETCH_ORDERS", 
-                            leadId: cleanLeadId 
+                            leadId: cleanLeadId ?? null 
                         }) 
                     }] 
                 };
@@ -1299,24 +1318,32 @@ function createMcpServer() {
         {
             description: "Cancel a PENDING or CONFIRMED order only, restore stock quantities, and update status to CANCELLED. Never use for PROCESSING, DELIVERED, or CANCELLED orders.",
             inputSchema: {
-                leadId: z.number().int().min(1).describe("The trusted Lead ID from trustedContext.leadId"),
-                orderId: z.number().int().min(1).describe("The order ID to cancel"),
+                leadId: z.number().int().min(1).max(1000000).describe("The trusted Lead ID from trustedContext.leadId"),
+                orderId: z.number().int().min(1).max(5000000).describe("The order ID to cancel"),
                 reason: z.string().min(10).max(100).describe("Reason for cancellation"),
                 phone: z.string().min(10).max(15).describe("Customer phone number for ownership verification")
 
             }
         },
         async ({ leadId, orderId, reason, phone }) => {
-            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 ? leadId : null;
-            const cleanOrderId = typeof orderId === "number" && Number.isInteger(orderId) && orderId > 0 ? orderId : null;
+            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
+            const cleanOrderId = typeof orderId === "number" && Number.isInteger(orderId) && orderId > 0 && orderId <= 5000000 ? orderId : null;
 
-            const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
-            const cleanPhone = trimmedPhone?.length >= 10 && trimmedPhone?.length <= 15 ? trimmedPhone : null; 
+            const rawPhone = typeof phone === "string" ? phone.trim() : "";
+            const cleanPhone = rawPhone.length >= 10 && rawPhone.length <= 15 ? rawPhone : null; 
 
-            const trimmedReason = typeof reason === "string"  ? reason.trim() : "";  
-            const cleanReason = trimmedReason.length >= 10 && trimmedReason.length <= 100 ? trimmedReason : null; 
+            const rawReason = typeof reason === "string" ? reason : "";
+            const cleanReason = rawReason
+                .replace(/[\u0000-\u001F\u007F]/g, " ")
+                .replace(/\s+/g, " ")
+                .trim();
 
-            if (!cleanPhone || !cleanLeadId || !cleanOrderId || !cleanReason) {
+            const hasLetters = /[\p{L}]/u.test(cleanReason);
+            const isValidReason = cleanReason.length >= 10 && cleanReason.length <= 100 && hasLetters;
+            const cleanValidReason = isValidReason ? cleanReason : null;
+
+
+            if (!cleanPhone || !cleanLeadId || !cleanOrderId || !cleanValidReason) {
                 return {
                     isError: true,
                     content: [{
@@ -1324,9 +1351,10 @@ function createMcpServer() {
                         text: JSON.stringify({
                             success: false,
                             error: "INVALID_INPUTS",
+                            message: "Valid lead ID, phone, order ID, and reason are required",
                             context: { 
-                                leadId: cleanLeadId, 
-                                orderId: cleanOrderId 
+                                leadId: cleanLeadId ?? null, 
+                                orderId: cleanOrderId ?? null
                             }
                         })
                     }]
@@ -1361,8 +1389,8 @@ function createMcpServer() {
                                 success: false, 
                                 error: "ORDER_NOT_FOUND", 
                                 context: {
-                                    orderId: cleanOrderId, 
-                                    leadId: cleanLeadId
+                                    leadId: cleanLeadId ?? null,
+                                    orderId: cleanOrderId ?? null
                                 } 
                             })
                         }]
@@ -1380,9 +1408,9 @@ function createMcpServer() {
                             text: JSON.stringify({
                                 success: false,
                                 error: "ORDER_STATUS_NOT_CANCELABLE",
-                                orderId: cleanOrderId,
                                 context: { 
-                                    leadId: cleanLeadId,
+                                    leadId: cleanLeadId ?? null,
+                                    orderId: cleanOrderId ?? null,
                                     status: order.status
                                 }
                             })
@@ -1393,7 +1421,7 @@ function createMcpServer() {
 
                 // Restore stock quantities in deterministic product_id order to prevent deadlocks
                 const itemsRes = await client.query(
-                    'SELECT product_id, quantity FROM public.order_items WHERE order_id = $1 ORDER BY product_id ASC',
+                    'SELECT product_id, quantity FROM public.order_items WHERE order_id = $1 ORDER BY product_id ASC FOR UPDATE',
                     [cleanOrderId]
                 );
 
@@ -1407,13 +1435,24 @@ function createMcpServer() {
                                 success: false, 
                                 error: "ORDER_HAS_NO_ITEMS", 
                                 context: {
-                                    orderId: cleanOrderId,
-                                    leadId: cleanLeadId 
+                                    leadId: cleanLeadId ?? null, 
+                                    orderId: cleanOrderId ?? null
                                 }
                             })
                         }]
                     };
                 }           
+
+                const productIds = [...new Set(itemsRes.rows.map((r) => r.product_id))].sort((a, b) => a - b);
+                
+                await client.query(
+                    `SELECT product_id
+                     FROM public.products
+                     WHERE product_id = ANY($1::int[])
+                     ORDER BY product_id ASC
+                     FOR UPDATE`,
+                    [productIds]
+                );
 
                 for (const item of itemsRes.rows) {
                     const stockRes = await client.query(
@@ -1431,8 +1470,8 @@ function createMcpServer() {
                                     success: false, 
                                     error: "STOCK_QUANTITY_NOT_UPDATED", 
                                     context: { 
-                                        orderId: cleanOrderId,
-                                        leadId: cleanLeadId
+                                        leadId: cleanLeadId ?? null, 
+                                        orderId: cleanOrderId ?? null
                                     }
                                 })
                             }]
@@ -1458,8 +1497,8 @@ function createMcpServer() {
                                 success: false, 
                                 error: "ORDER_STATUS_NOT_UPDATED", 
                                 context: { 
-                                    orderId: cleanOrderId,
-                                    leadId: cleanLeadId
+                                    leadId: cleanLeadId ?? null, 
+                                    orderId: cleanOrderId ?? null
                                 } 
                             })
                         }]
@@ -1485,8 +1524,8 @@ function createMcpServer() {
                                 success: false, 
                                 error: "LEAD_STATUS_NOT_UPDATED", 
                                 context: { 
-                                    orderId: cleanOrderId, 
-                                    leadId: cleanLeadId 
+                                    leadId: cleanLeadId ?? null, 
+                                    orderId: cleanOrderId ?? null
                                 }
                             })
                         }]
@@ -1497,8 +1536,8 @@ function createMcpServer() {
                 // Automatically record audit log inside the same transaction
                 const insertConversationLog = await client.query(
                     `INSERT INTO public.conversation_logs (lead_id, sender, message_content, intent_detected)
-                     VALUES ($1, 'BOT'::log_sender_enum, $2, 'ORDER_CANCELED')`,
-                    [order.lead_id, `Order #${cleanOrderId} canceled. Reason: ${cleanReason}`]
+                     VALUES ($1, 'BOT'::log_sender_enum, $2, 'ORDER_CANCELLED')`,
+                    [order.lead_id, `Order #${cleanOrderId} canceled. Reason: ${cleanValidReason}`]
                 );
 
                 if (insertConversationLog.rowCount === 0) {
@@ -1511,8 +1550,8 @@ function createMcpServer() {
                                 success: false, 
                                 error: "CHAT_SUMMARY_NOT_UPDATED", 
                                 context: { 
-                                    orderId: cleanOrderId, 
-                                    leadId: cleanLeadId 
+                                    leadId: cleanLeadId ?? null, 
+                                    orderId: cleanOrderId ?? null
                                 }
                             })
                         }]
@@ -1528,18 +1567,19 @@ function createMcpServer() {
                         type: "text", 
                         text: JSON.stringify({ 
                             success: true, 
-                            message: `Order #${cleanOrderId} canceled and stock restored.` 
+                            message: `Order #${cleanOrderId ?? null} canceled and stock restored.`, 
+                            leadId: cleanLeadId ?? null
                         })
                     }] 
                 };
 
             } catch (error: unknown) {
-                console.error("[MCP trigger_order_cancelled] query failed", {leadId: cleanLeadId, error});
+                console.error("[MCP trigger_order_cancelled] query failed", { leadId: cleanLeadId ?? null, error } );
                 
                 try {
                     await client.query('ROLLBACK');
                 } catch (rollbackError) {
-                    console.error("trigger_order_cancelled ROLLBACK failed:", rollbackError);
+                    console.error("trigger_order_cancelled ROLLBACK failed:", { leadId: cleanLeadId ?? null, rollbackError } );
                 }
 
                 return { 
@@ -1550,8 +1590,8 @@ function createMcpServer() {
                             success: false, 
                             error: "ORDER_NOT_CANCELLED", 
                             context: { 
-                                orderId: cleanOrderId, 
-                                leadId: cleanLeadId 
+                                leadId: cleanLeadId ?? null, 
+                                orderId: cleanOrderId ?? null
                             } 
                         }) 
                     }] 
@@ -1569,21 +1609,28 @@ function createMcpServer() {
         {
             description: "Escalate conversation, set lead status to HUMAN_HANDOFF, and record escalation reason in conversation logs",
             inputSchema: {
-                leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
+                leadId: z.number().int().min(1).max(1000000).describe("Trusted Lead ID from session context"),
                 phone: z.string().min(10).max(15).describe("Customer phone number"),
-                reason: z.string().min(16).max(50).describe("Detailed reason and context for escalating to human support")
+                reason: z.string().min(10).max(100).describe("Detailed reason and context for escalating to human support")
             }
         },
         async ({ leadId, phone, reason }) => {
-            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 ? leadId : null;
+            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
 
-            const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
-            const cleanPhone = trimmedPhone.length >= 10 && trimmedPhone.length <= 15 ? trimmedPhone.trim() : null; 
+            const rawPhone = typeof phone === "string" ? phone.trim() : "";
+            const cleanPhone = rawPhone.length >= 10 && rawPhone.length <= 15 ? rawPhone : null; 
 
-            const trimmedReason = typeof reason === "string" ? reason.trim() : "";
-            const cleanReason = trimmedReason.length >= 16 && trimmedReason.length <= 50 ? trimmedReason : null; 
+            const rawReason = typeof reason === "string" ? reason : "";
+            const cleanReason = rawReason
+                .replace(/[\u0000-\u001F\u007F]/g, " ")
+                .replace(/\s+/g, " ")
+                .trim();
 
-            if (!cleanPhone || !cleanLeadId || !cleanReason) {
+            const hasLetters = /[\p{L}]/u.test(cleanReason);
+            const isValidReason = cleanReason.length >= 10 && cleanReason.length <= 100 && hasLetters;
+            const cleanValidReason = isValidReason ? cleanReason : null;
+
+            if (!cleanPhone || !cleanLeadId || !cleanValidReason) {
                 return {
                     isError: true,
                     content: [{
@@ -1591,7 +1638,8 @@ function createMcpServer() {
                         text: JSON.stringify({
                             success: false,
                             error: "INVALID_INPUTS",
-                            leadId: cleanLeadId
+                            message: "Valid lead ID, phone, and reason are required",
+                            leadId: cleanLeadId ?? null
                         })
                     }]
                 };
@@ -1614,19 +1662,42 @@ function createMcpServer() {
                 );
 
                 if (resLeads.rowCount === 0) {
-                    throw new Error("LEAD_NOT_FOUND_OR_MISMATCH");
+                    await client.query('ROLLBACK');
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({
+                                success: false,
+                                error: "LEAD_STATUS_NOT_UPDATED",
+                                leadId: cleanLeadId ?? null
+                            })
+                        }]
+                    };
                 }
 
+                
                 const lead = resLeads.rows[0];
 
                 const resLogs = await client.query(
                     `INSERT INTO public.conversation_logs (lead_id, sender, message_content, intent_detected)
                      VALUES ($1, 'BOT'::log_sender_enum, $2, 'HUMAN_HANDOFF')`,
-                    [lead.id, `Escalated to human support. Reason: ${cleanReason}`]
+                    [lead.id, `Escalated to human support. Reason: ${cleanValidReason}`]
                 );
 
                 if (resLogs.rowCount === 0) {
-                    throw new Error("CHAT_LOG_NOT_INSERTED")
+                    await client.query('ROLLBACK');
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({
+                                success: false,
+                                error: "SUMMARY_NOT_UPDATED",
+                                leadId: cleanLeadId ?? null
+                            })
+                        }]
+                    };
                 }
 
                 await client.query('COMMIT');
@@ -1636,19 +1707,18 @@ function createMcpServer() {
                         type: "text",
                         text: JSON.stringify({ 
                             success: true, 
-                            leadId: cleanLeadId, 
-                            leadStatus: lead.lead_status
+                            leadId: cleanLeadId ?? null, 
                         })
                     }]
                 };
 
             } catch (error: unknown) {
-                console.error("[MCP trigger_human_handoff] query failed", {leadId: cleanLeadId, error});
+                console.error("[MCP trigger_human_handoff] query failed", { leadId: cleanLeadId ?? null, error } );
                 
                 try {
                     await client.query('ROLLBACK');
                 } catch (rollbackError) {
-                    console.error("[MCP trigger_human_handoff] ROLLBACK failed:", rollbackError);
+                    console.error("[MCP trigger_human_handoff] ROLLBACK failed:", { leadId: cleanLeadId ?? null, rollbackError } );
                 }
 
                 return { 
@@ -1657,8 +1727,8 @@ function createMcpServer() {
                         type: "text", 
                         text: JSON.stringify({ 
                             success: false, 
-                            error: "HUMAN_HANDOFF_NOT_UPDATED", 
-                            leadId: cleanLeadId 
+                            error: "FAILED_TO_TRIGGER_HUMAN_HANDOFF", 
+                            leadId: cleanLeadId ?? null
                         }) 
                     }] 
                 };
@@ -1673,27 +1743,34 @@ function createMcpServer() {
     server.registerTool(
         "log_interaction",
         {
-            description: "Save a brif message for important intents to history; (reserved system intents: ORDER_PLACED, ORDER_CANCELED, and HUMAN_HANDOFF are logged automatically by their dedicated tools)",
+            description: "Save a brief message for important intents to history; (reserved system intents: ORDER_PLACED, ORDER_CANCELED, ORDER_CANCELLED, and HUMAN_HANDOFF are logged automatically by their dedicated tools)",
             inputSchema: {
-                leadId: z.number().int().min(1).describe("Trusted internal database ID of the lead"),
+                leadId: z.number().int().min(1).max(1000000).describe("Trusted internal database ID of the lead"),
                 phone: z.string().min(10).max(15).describe("Customer phone number for ownership verification"),
-                messageContent: z.string().min(16).max(400).describe("Brif content of the message"),
+                messageContent: z.string().min(16).max(400).describe("Brief content of the message"),
                 intentDetected: z.string().min(7).max(80).uppercase().describe('Classified conversational intent of the message, for example "ORDER_PLACED"')
             }
         },
         async ({ leadId, phone, messageContent, intentDetected }) => {
-            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 ? leadId : null;
+            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
 
-            const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
-            const cleanPhone = trimmedPhone.length >= 10 && trimmedPhone.length <= 15 ? trimmedPhone : null;
+            const rawPhone = typeof phone === "string" ? phone.trim() : "";
+            const cleanPhone = rawPhone.length >= 10 && rawPhone.length <= 15 ? rawPhone : null;
 
-            const trimmedMessage = typeof messageContent === "string" ? messageContent.trim() : "";
-            const cleanMessage = trimmedMessage.length >= 16 && trimmedMessage.length <= 400 ? trimmedMessage : null;
-            
-            const trimmedIntent = typeof intentDetected === "string" ? intentDetected.trim() : "";
-            const cleanIntent = trimmedIntent.length >= 7 && trimmedIntent.length <= 80 ? trimmedIntent.toUpperCase() : null;
+            const rawMessage = typeof messageContent === "string" ? messageContent : "";
+            const cleanMessage = rawMessage
+                .replace(/[\u0000-\u001F\u007F]/g, " ")
+                .replace(/\s+/g, " ")
+                .trim();
 
-            if (!cleanPhone || !cleanLeadId || !cleanMessage || !cleanIntent) {
+            const hasLetters = /[\p{L}]/u.test(cleanMessage);
+            const isValidMessage = cleanMessage.length >= 16 && cleanMessage.length <= 400 && hasLetters;
+            const cleanValidmessage = isValidMessage ? cleanMessage : null;
+
+            const rawIntent = typeof intentDetected === "string" ? intentDetected.trim() : "";
+            const cleanIntent = rawIntent.length >= 7 && rawIntent.length <= 80 ? rawIntent.toUpperCase() : null;
+
+            if (!cleanPhone || !cleanLeadId || !cleanValidmessage || !cleanIntent) {
                 return {
                     isError: true,
                     content: [{
@@ -1701,7 +1778,8 @@ function createMcpServer() {
                         text: JSON.stringify({
                             success: false,
                             error: "INVALID_INPUTS",
-                            leadId: cleanLeadId
+                            message: "Valid lead ID, phone, messages, and intent are required",
+                            leadId: cleanLeadId ?? null
                         })
                     }]
                 };
@@ -1710,6 +1788,7 @@ function createMcpServer() {
             const RESERVED_SYSTEM_INTENTS = new Set([
                 'ORDER_PLACED',
                 'ORDER_CANCELED',
+                'ORDER_CANCELLED',
                 'HUMAN_HANDOFF'
             ]);
 
@@ -1723,7 +1802,7 @@ function createMcpServer() {
                             success: false,
                             error: "RESERVED_INTENT",
                             message: "Reserved intent automatically logged by its dedicated tool.",
-                            leadId: cleanLeadId
+                            leadId: cleanLeadId ?? null
                         })
                     }]
                 };
@@ -1747,7 +1826,7 @@ function createMcpServer() {
                             text: JSON.stringify({ 
                                 success: false,
                                 error: "LEAD_NOT_FOUND_OR_MISMATCH", 
-                                leadId: cleanLeadId
+                                leadId: cleanLeadId ?? null
                             })
                         }]
                     };
@@ -1758,7 +1837,7 @@ function createMcpServer() {
                     `INSERT INTO public.conversation_logs (lead_id, sender, message_content, intent_detected)
                     VALUES ($1, $2::log_sender_enum, $3, $4)
                     RETURNING log_id, created_at`,
-                    [cleanLeadId, effectiveSender, cleanMessage, cleanIntent]
+                    [cleanLeadId, effectiveSender, cleanValidmessage, cleanIntent]
                 );
                 
                 if (res.rowCount === 0){
@@ -1769,7 +1848,8 @@ function createMcpServer() {
                             text: JSON.stringify({ 
                                 success: false,
                                 error: "SUMMARY_LOG_NOT_UPDATED",
-                                leadId: cleanLeadId
+                                leadId: cleanLeadId ?? null,
+                                createdAt: res.rows[0]?.created_at ?? null
                             })
                         }]
                     };
@@ -1782,13 +1862,14 @@ function createMcpServer() {
                         type: "text", 
                         text: JSON.stringify({ 
                             success: true, 
-                            leadId: cleanLeadId 
+                            leadId: cleanLeadId ?? null,
+                            logId: res.rows[0].log_id ?? null
                         }) 
                     }] 
                 };
 
             } catch (error: unknown) {
-                console.error("[MCP log_interaction] query failed", { leadId: cleanLeadId, error })
+                console.error("[MCP log_interaction] query failed", { leadId: cleanLeadId ?? null, error })
 
                 return { 
                     isError: true, 
@@ -1796,8 +1877,8 @@ function createMcpServer() {
                         type: "text", 
                         text: JSON.stringify({
                             success: false,
-                            error: "LOG_NOT_UPDATED", 
-                            leadId: cleanLeadId
+                            error: "FAILED_TO_LOG_INTERACTION", 
+                            leadId: cleanLeadId ?? null
                         }) 
                     }] 
                 };
@@ -1811,15 +1892,15 @@ function createMcpServer() {
         {
             description: "Retrieve recent chronological conversation messages for context",
             inputSchema: {
-                leadId: z.number().int().min(1).describe("Trusted internal database ID of the lead"),
+                leadId: z.number().int().min(1).max(1000000).describe("Trusted internal database ID of the lead"),
                 phone: z.string().min(10).max(15).describe("Customer phone number for ownership verification")
             }
         },
         async ({ leadId, phone }) => {
-            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 ? leadId : null;
+            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
 
-            const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
-            const cleanPhone = trimmedPhone.length >= 10 && trimmedPhone.length <= 15 ? trimmedPhone : null;
+            const rawPhone = typeof phone === "string" ? phone.trim() : "";
+            const cleanPhone = rawPhone.length >= 10 && rawPhone.length <= 15 ? rawPhone : null;
 
             if (!cleanPhone || !cleanLeadId) {
                 return {
@@ -1829,7 +1910,8 @@ function createMcpServer() {
                         text: JSON.stringify({
                             success: false,
                             error: "INVALID_INPUTS",
-                            leadId: cleanLeadId
+                            message: "Valid lead ID and phone are required",
+                            leadId: cleanLeadId ?? null
                         })
                     }]
                 };
@@ -1845,10 +1927,11 @@ function createMcpServer() {
                      INNER JOIN public.leads l ON l.id = cl.lead_id
                      ${whereClause}
                      ORDER BY cl.created_at DESC, cl.log_id DESC
-                     LIMIT 3`,
+                     LIMIT 5`,
                     params
                 );
 
+                const summary = res.rows.reverse();
                 if (res.rowCount === 0) {
                     return {
                         isError: false,
@@ -1857,7 +1940,9 @@ function createMcpServer() {
                             text: JSON.stringify({ 
                                 success: true,
                                 message: "NOT_FOUND_SUMMARY_LOG",
-                                leadId: cleanLeadId                             
+                                count: summary.length,
+                                summary: [],
+                                leadId: cleanLeadId ?? null                          
                             })
                         }]
                     };
@@ -1870,14 +1955,15 @@ function createMcpServer() {
                         type: "text", 
                         text: JSON.stringify({ 
                             success: true,  
-                            summary: res.rows.reverse(),
-                            leadId: cleanLeadId 
+                            count: summary.length,
+                            summary: summary,
+                            leadId: cleanLeadId ?? null
                         }) 
                     }] 
                 };
 
             } catch (error: unknown) {
-                console.error("[MCP get_conversation_history] query failed", { leadId: cleanLeadId, error } )
+                console.error("[MCP get_conversation_history] query failed", { leadId: cleanLeadId ?? null, error } )
                 
                 return { 
                     isError: true, 
@@ -1886,7 +1972,7 @@ function createMcpServer() {
                         text: JSON.stringify({
                             success: false,
                             error: "FAILED_TO_FETCH_HISTORY", 
-                            leadId: cleanLeadId
+                            leadId: cleanLeadId ?? null
                         }) 
                     }] 
                 };

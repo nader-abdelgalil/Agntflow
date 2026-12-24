@@ -152,6 +152,8 @@ Junction table managing many-to-many relationships between leads and products th
     
     - `updated_at` (`TIMESTAMPTZ`, `DEFAULT NOW()`)
 
+    - `PRIMARY KEY (lead_id, product_id)`
+
 
 ### 4. `public.orders`
 
