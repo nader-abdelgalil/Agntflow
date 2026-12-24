@@ -44,15 +44,15 @@ const authenticateMCP = (req: Request, res: Response, next: NextFunction): void 
     const cleanAPIKey = trimmedAPIKEY && trimmedAPIKEY.length === 64 ? trimmedAPIKEY : null;
 
     if (!cleanAPIKey) {
-        console.warn("[MCP Auth] MISSING_MCP_API_KEY")
-        res.status(500).json({ error: "Server Security Error: MCP API Key is not configured." });
+        console.warn("[MCP Auth] Server Security Error: MCP API Key is not configured.")
+        res.status(500).json({ error: "MISSING_MCP_API_KEY" });
         return;
     }
 
     const providedKey = extractApiKey(req);
     if (!providedKey) {
-        console.warn("[MCP Auth] INVALID_MCP_API_KEY")
-        res.status(401).json({ error: "Unauthorized: Invalid MCP API Key." });
+        console.warn("[MCP Auth] Unauthorized: Invalid MCP API Key.")
+        res.status(401).json({ error: "INVALID_MCP_API_KEY" });
         return;
     }
 
@@ -60,7 +60,8 @@ const authenticateMCP = (req: Request, res: Response, next: NextFunction): void 
     const providedHash = crypto.createHash("sha256").update(providedKey, "utf8").digest();
 
     if (!crypto.timingSafeEqual(expectedHash, providedHash)) {
-        res.status(401).json({ error: "INVALID_MCP_API_Key" });
+        console.warn("[MCP Auth] Unauthorized: Invalid MCP API Key.")
+        res.status(401).json({ error: "INVALID_MCP_API_KEY" });
         return;
     }
 
@@ -87,8 +88,8 @@ function createMcpServer() {
             description: "Insert a new customer lead or update existing basic info by phone number without overwriting active statuses",
             inputSchema: {
                 phone: z.string().min(10).max(15).describe("Customer phone number"),
-                fullName: z.string().optional().describe("Customer full name"),
-                userName: z.string().optional().describe("Customer username"),
+                fullName: z.string().min(6).max(100).optional().describe("Customer full name"),
+                userName: z.string().min(6).max(100).optional().describe("Customer username"),
             }
         },
         async ({ phone, fullName, userName }) => {
@@ -96,10 +97,10 @@ function createMcpServer() {
             const cleanPhone = trimmedPhone?.length >= 10 && trimmedPhone?.length <= 15 ? trimmedPhone : null; 
             
             const trimmedFullName = typeof fullName === "string" ? fullName.trim() : "";
-            const cleanFullName = trimmedFullName.length >= 8 && trimmedFullName.length <= 100 ? trimmedFullName : null; 
+            const cleanFullName = trimmedFullName.length >= 6 && trimmedFullName.length <= 100 ? trimmedFullName : null; 
 
             const trimmedUserName = typeof userName === "string" ? userName.trim() : "";
-            const cleanUserName = trimmedUserName.length >= 8 && trimmedUserName.length <= 100 ? trimmedUserName : null; 
+            const cleanUserName = trimmedUserName.length >= 6 && trimmedUserName.length <= 100 ? trimmedUserName : null; 
 
             if (!cleanPhone) {
                 return {
@@ -130,7 +131,7 @@ function createMcpServer() {
                 
                 const res = await pool.query(query, param);
 
-                if (res.rowCount === 0) {
+                if (!res.rows[0]?.id) {
                     return { 
                         isError: true, 
                         content: [{ 
@@ -177,16 +178,16 @@ function createMcpServer() {
         {
             description: "Update lead personal details, secondary phone, email, or delivery address for a verified lead; mandatory request whenever client confirmed the order",
             inputSchema: {
-                leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
+                leadId: z.number().int().min(1).max(1000000).describe("Trusted Lead ID from session context"),
                 phone: z.string().min(10).max(15).describe("Primary customer phone number"),
-                fullName: z.string().optional().describe("Customer full name"),
-                email: z.string().optional().describe("Customer email address"),
-                secondaryPhone: z.string().optional().describe("Alternative phone number"),
-                deliveryAddress: z.string().optional().describe("Customer delivery address")
+                fullName: z.string().min(6).max(100).optional().describe("Customer full name"),
+                email: z.string().min(6).max(100).optional().describe("Customer email address"),
+                secondaryPhone: z.string().min(10).max(15).optional().describe("Alternative phone number"),
+                deliveryAddress: z.string().min(10).max(400).optional().describe("Customer delivery address")
             }
         },
         async ({ leadId, phone, fullName, email, secondaryPhone, deliveryAddress }) => {
-            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 ? leadId : null;
+            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
 
             const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
             const cleanPhone = trimmedPhone?.length >= 10 && trimmedPhone?.length <= 15 ? trimmedPhone : null; 
@@ -206,22 +207,26 @@ function createMcpServer() {
                 };
             }
 
-            const trimmedFullName = typeof fullName === "string" ? fullName.trim() : "";
-            const cleanFullName = trimmedFullName.length >= 8 && trimmedFullName.length <= 100 ? trimmedFullName : null; 
+            const rawFullName = typeof fullName === "string" ? fullName.trim() : "";
+            const cleanFullName = rawFullName.length >= 6 && rawFullName.length <= 100 ? rawFullName : null; 
 
-            const trimmedEmail = typeof email === "string" ? email.trim() : "";
-            const cleanEmail = trimmedEmail.length >= 5 && trimmedEmail.length <= 80 ? trimmedEmail : null; 
+            const rawEmail = typeof email === "string" ? email.trim() : "";
+            const hasInvalidEmail = rawEmail.length > 0 && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail);
+            const cleanEmail = !hasInvalidEmail && rawEmail.length >= 6 && rawEmail.length <= 100 ? rawEmail : null;
 
-            const trimmedSecondaryPhone = typeof secondaryPhone === "string" ? secondaryPhone.trim() : "";
-            const cleanSecondaryPhone = trimmedSecondaryPhone.length >= 10 && trimmedSecondaryPhone.length <= 15 ? trimmedSecondaryPhone : null; 
+            const rawSecondaryPhone = typeof secondaryPhone === "string" ? secondaryPhone.trim() : "";
+            const hasInvalidSecondaryPhone = rawSecondaryPhone.length > 0 && rawSecondaryPhone === cleanPhone;
+            const cleanSecondaryPhone =
+                !hasInvalidSecondaryPhone && rawSecondaryPhone.length >= 10 && rawSecondaryPhone.length <= 15
+                    ? rawSecondaryPhone
+                    : null;
 
-            const trimmedDeliveryAddress = typeof deliveryAddress === "string" ? deliveryAddress.trim() : "";
-            const cleanDeliveryAddress = trimmedDeliveryAddress.length >= 16 && trimmedDeliveryAddress.length <= 400 ? trimmedDeliveryAddress : null; 
+            const rawDeliveryAddress = typeof deliveryAddress === "string" ? deliveryAddress.trim() : "";
+            const cleanDeliveryAddress = rawDeliveryAddress.length >= 10 && rawDeliveryAddress.length <= 400 ? rawDeliveryAddress : null; 
 
-            const validationMessage =
-                cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)
+            const validationMessage = hasInvalidEmail
                     ? "Invalid email format"
-                    : cleanSecondaryPhone && cleanSecondaryPhone === cleanPhone
+                    : hasInvalidSecondaryPhone
                         ? "Secondary phone must be different from primary phone"
                             : !(cleanFullName || cleanEmail || cleanSecondaryPhone || cleanDeliveryAddress)
                                 ? "At least one valid field must be provided to update"
@@ -265,7 +270,8 @@ function createMcpServer() {
                             type: "text", 
                             text: JSON.stringify({ 
                                 success: false, 
-                                error: "LEAD_NOT_FOUND" 
+                                error: "LEAD_NOT_FOUND",
+                                leadId: cleanLeadId || null
                             }) 
                         }] 
                     };
@@ -292,7 +298,7 @@ function createMcpServer() {
                         text: JSON.stringify({ 
                             success: false, 
                             error: "FAILED_TO_UPDATE_LEAD_INFO", 
-                            leadId: cleanLeadId 
+                            leadId: cleanLeadId || null
                         }) 
                     }] 
                 };
@@ -306,7 +312,7 @@ function createMcpServer() {
         {
             description: "Update lead status for conversational or qualification stages (use trigger_order_placed for ORDER_PLACED and trigger_human_handoff for HUMAN_HANDOFF)",
             inputSchema: {
-                leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
+                leadId: z.number().int().min(1).max(1000000).describe("Trusted Lead ID from session context"),
                 phone: z.string().min(10).max(15).describe("Customer phone number"),
                 status: z.enum([
                     'BOT_ACTIVE', 'NEW', 'TEMPLATE_SENT', 'IN_CONVERSATION',
@@ -315,7 +321,7 @@ function createMcpServer() {
             }
         },
         async ({ leadId, phone, status }) => {
-            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 ? leadId : null;
+            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
 
             const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
             const cleanPhone = trimmedPhone?.length >= 10 && trimmedPhone?.length <= 15 ? trimmedPhone : null; 
@@ -329,7 +335,7 @@ function createMcpServer() {
                         type: "text", 
                         text: JSON.stringify({ 
                             success: false, 
-                            error: "INVALID_INPUTS.", 
+                            error: "INVALID_INPUTS", 
                             message: "Valid leadId, phone, and status are required",
                             leadId: cleanLeadId || null, 
                         }) 
@@ -361,7 +367,8 @@ function createMcpServer() {
                             type: "text",
                             text: JSON.stringify({ 
                                 success: false, 
-                                error: "STATUS_NOT_UPDATED",
+                                error: "STATUS_NOT_UPDATED_OR_RESERVED",
+                                leadId: cleanLeadId || null
                             })
                         }]
                     };
@@ -403,12 +410,12 @@ function createMcpServer() {
         {
             description: "Query lead details, profile, and current status for the current customer",
             inputSchema: {
-                leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
+                leadId: z.number().int().min(1).max(1000000).describe("Trusted Lead ID from session context"),
                 phone: z.string().min(10).max(15).describe("Customer phone number")
             }
         },
         async ({ leadId, phone }) => {
-            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 ? leadId : null;
+            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
 
             const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
             const cleanPhone = trimmedPhone?.length >= 10 && trimmedPhone?.length <= 15 ? trimmedPhone : null; 
@@ -420,11 +427,9 @@ function createMcpServer() {
                         type: "text", 
                         text: JSON.stringify({ 
                             success: false, 
-                            message: "Phone number and lead ID are required", 
-                            context: {
-                                phone: cleanPhone || null, 
-                                leadId: cleanLeadId || null
-                            } 
+                            error: "INVALID_INPUTS",
+                            message: "Valid phone number and lead ID are required", 
+                            leadId: cleanLeadId || null
                         }) 
                     }] 
                 };
@@ -450,35 +455,35 @@ function createMcpServer() {
                             type: "text", 
                             text: JSON.stringify({ 
                                 success: false, 
-                                message: "Lead not found" 
+                                error: "LEAD_NOT_FOUND", 
+                                leadId: cleanLeadId || null
                             }) 
                         }] 
                     };
                 }
 
                 return { 
+                    isError: false,
                     content: [{ 
                         type: "text", 
                         text: JSON.stringify({ 
                             success: true, 
-                            lead: res.rows[0] 
+                            lead: res.rows[0],
                         }) 
                     }] 
                 };
 
             } catch (error: unknown) {
-                console.error("Error in get_lead:", error);
+                console.error("[MCP get_lead]: query failed", error);
+
                 return { 
                     isError: true, 
                     content: [{ 
                         type: "text", 
                         text: JSON.stringify({
                             success: false, 
-                            message: "Error in get lead", 
-                            context: { 
-                                phone: cleanPhone, 
-                                leadId: cleanLeadId 
-                            } 
+                            error: "FAILED_TO_GET_LEAD", 
+                            leadId: cleanLeadId || null
                         }) 
                     }] 
                 };
@@ -492,13 +497,13 @@ function createMcpServer() {
         {
             description: "Search available product catalog by name, SKU, or category and check stock availability",
             inputSchema: {
-            leadId: z.number().int().min(1).describe("Trusted Lead ID from session context"),
+            leadId: z.number().int().min(1).max(1000000).describe("Trusted Lead ID from session context"),
             phone: z.string().min(10).max(15).describe("Customer phone number"),
-            query: z.string().optional().describe("Search term (product name, category, or SKU) if provided; returns all available products if empty")
+            query: z.string().min(1).max(300).optional().describe("Search term (product name, category, or SKU) if provided; returns all available products if empty")
             }
         },
         async ({ leadId, phone, query }) => {
-            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 ? leadId : null;
+            const cleanLeadId = typeof leadId === "number" && Number.isInteger(leadId) && leadId > 0 && leadId <= 1000000 ? leadId : null;
 
             const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
             const cleanPhone = trimmedPhone?.length >= 10 && trimmedPhone?.length <= 15 ? trimmedPhone : null; 
@@ -510,10 +515,9 @@ function createMcpServer() {
                         type: "text",
                         text: JSON.stringify({ 
                             success: false, 
-                            message: "Lead ID and phone are required", 
-                            context: {
-                                leadId: cleanLeadId,
-                            }
+                            error: "INVALID_INPUTS",
+                            message: "Valid lead ID and phone are required", 
+                            leadId: cleanLeadId || null
                         }) 
                     }]
                 
@@ -553,13 +557,29 @@ function createMcpServer() {
                     `;
 
                     const res = await pool.query( allAvailableSql );
+
+                    if (res.rowCount === 0) {
+                        return {
+                            isError: true,
+                            content: [{
+                                type: "text", 
+                                text: JSON.stringify({
+                                    success: false,
+                                    error: "PRODUCT_NOT_FOUND",
+                                    leadId: cleanLeadId
+                                })
+                            }]
+                        };
+                    }
             
                     return {
+                        isError: false,
                         content: [{ 
                             type: "text", 
                             text: JSON.stringify({ 
                                 success: true, 
-                                products: res.rows 
+                                products: res.rows,
+                                leadId: cleanLeadId
                             }) 
                         }]
                     };
@@ -578,19 +598,35 @@ function createMcpServer() {
 
                     const res = await pool.query( reqQuery, [secureQuery] );
 
+                    if (res.rowCount === 0) {
                         return {
-                            content: [{ 
+                            isError: true,
+                            content: [{
                                 type: "text", 
-                                text: JSON.stringify({ 
-                                    success: true, 
-                                    products: res.rows 
-                                }) 
+                                text: JSON.stringify({
+                                    success: false,
+                                    error: "PRODUCT_NOT_FOUND",
+                                    leadId: cleanLeadId
+                                })
                             }]
                         };
                     }
 
+                    return {
+                        isError: false,
+                        content: [{ 
+                            type: "text", 
+                            text: JSON.stringify({ 
+                                success: true, 
+                                products: res.rows,
+                                leadId: cleanLeadId
+                            }) 
+                        }]
+                    };
+                }
+
             } catch (error: unknown) {
-                console.error("Database error in search_products:", error);
+                console.error("[MCP search_product]: query failed", secureQuery, error);
             
                 return { 
                     isError: true, 
@@ -598,11 +634,9 @@ function createMcpServer() {
                         type: "text", 
                         text: JSON.stringify({
                             success: false, 
-                            message: "Error in search products", 
-                            context: {
-                                leadId: cleanLeadId, 
-                                query: secureQuery
-                            } 
+                            error: "FAILED_TO_SEARCH_PRODUCT", 
+                            leadId: cleanLeadId, 
+                            query: secureQuery
                         }) 
                     }] 
                 };
