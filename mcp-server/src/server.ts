@@ -502,7 +502,7 @@ function createMcpServer() {
             inputSchema: {
             leadId: z.number().int().min(1).max(1000000).describe("Trusted Lead ID from session context"),
             phone: z.string().min(10).max(15).describe("Customer phone number"),
-            query: z.string().min(1).max(300).optional().describe("Search term (product name, category, or SKU) if provided; returns all available products if empty")
+            query: z.string().min(1).max(200).optional().describe("Search term (product name, category, or SKU) if provided; returns all available products if empty")
             }
         },
         async ({ leadId, phone, query }) => {
@@ -540,11 +540,30 @@ function createMcpServer() {
             const hasBlockedPattern = pattern.some(kw => rawQuery.includes(kw.toLowerCase()));
             const hasSpecialChars = specialChars.some(ch => rawQuery.includes(ch));
 
-            const escapedQuery = (hasBlockedPattern || hasSpecialChars)
-                ? ""
-                : rawQuery;            
-            
-            const secureQuery = escapedQuery.length > 0 && escapedQuery.length <= 300 ? `%${escapedQuery}%` : null;
+            if (hasBlockedPattern || hasSpecialChars) {
+                return {
+                    isError: true,
+                    content: [{
+                        type: "text", 
+                        text: JSON.stringify({
+                            success: false,
+                            error: "SUSPICIOUS_PATTERN",
+                            message: "Provide clear, valid and secure inputs",
+                            leadId: cleanLeadId ?? null
+                        })
+                    }]
+                };
+            }
+
+            const strQuery = typeof rawQuery === "string" ? rawQuery : "";
+            const cleanQuery = strQuery
+                .replace(/[\u0000-\u001F\u007F]/g, " ")
+                .replace(/\s+/g, " ")
+                .trim();
+
+            const hasLetters = /[\p{L}]/u.test(cleanQuery);
+            const isValidQuery = cleanQuery.length >= 1 && cleanQuery.length <= 200 && hasLetters;
+            const secureQuery = isValidQuery ? `%${cleanQuery}%` : null;
 
             try {
                 const baseWhere = `WHERE is_available = TRUE AND stock_quantity > 0`;
@@ -689,7 +708,7 @@ function createMcpServer() {
 
                 const [leadCheck, prodCheck] = await Promise.all([
                     pool.query(`SELECT id FROM public.leads ${whereClause} LIMIT 1`, params),
-                    pool.query(`SELECT product_id, name, is_available FROM public.products WHERE product_id = $1 LIMIT 1`, [cleanProductId])
+                    pool.query(`SELECT product_id, name, is_available FROM public.products WHERE product_id = $1 AND stock_quantity > 0 LIMIT 1`, [cleanProductId])
                 ]);
 
                 if (leadCheck.rowCount === 0) {
@@ -713,7 +732,7 @@ function createMcpServer() {
                             type: "text", 
                             text: JSON.stringify({ 
                                 success: false, 
-                                error: "PRODUCT_NOT_FOUND",
+                                error: "PRODUCT_UNAVAILABLE",
                                 leadId: cleanLeadId ?? null,
                                 productId: cleanProductId ?? null
                             }) 
@@ -834,7 +853,7 @@ function createMcpServer() {
                 // a. Validate lead existence and required customer profile fields
                 const whereClause = "WHERE id = $1 AND phone = $2";
                 const leadRes = await client.query(
-                    `SELECT id, phone, full_name, delivery_address
+                    `SELECT id, phone, full_name, lead_status, delivery_address
                      FROM public.leads
                      ${whereClause}
                      LIMIT 1 FOR UPDATE`,
@@ -857,6 +876,23 @@ function createMcpServer() {
                 }
 
                 const lead = leadRes.rows[0];
+                const leadStatus = String(lead.lead_status ?? "").trim();
+
+                if (leadStatus === "HUMAN_HANDOFF") {
+                    await client.query("ROLLBACK");
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({ 
+                                success: false, 
+                                error: "RESERVED_STATUS", 
+                                leadId: cleanLeadId ?? null 
+                            })
+                        }]
+                    };
+                }
+
                 if (!lead.phone || !lead.id || !lead.full_name || lead.full_name.trim().split(/\s+/).length < 2) {
                     await client.query("ROLLBACK");
                     return {
@@ -1136,13 +1172,38 @@ function createMcpServer() {
                         : undefined;
 
                 if (pgCode === "23505") {
-                    console.error(
-                        "[MCP trigger_order_placed]: idempotency conflict (23505) — defer distributed lock/cache to Redis",
-                        { leadId: cleanLeadId, idempotencyKey: cleanIdempotencyKey }
-                    );
-                } else {
-                    console.error("[MCP trigger_order_placed]: query failed", { leadId: cleanLeadId ?? null, error } );
+                    try {
+                        const replayRes = await pool.query(
+                            `SELECT order_id, status, total_amount, created_at
+                            FROM public.orders
+                            WHERE lead_id = $1 AND idempotency_key = $2
+                            LIMIT 1`,
+                            [cleanLeadId, cleanIdempotencyKey]
+                        );
+
+                        if (replayRes.rowCount && replayRes.rowCount > 0) {
+                            return {
+                                isError: false,
+                                content: [{
+                                    type: "text",
+                                    text: JSON.stringify({
+                                        success: true,
+                                        idempotentReplay: true,
+                                        order: replayRes.rows[0],
+                                        leadId: cleanLeadId ?? null
+                                    })
+                                }]
+                            };
+                        }
+                    
+                    } catch (replayError) {
+                        console.error("[MCP trigger_order_placed]: idempotency replay lookup failed", {
+                            leadId: cleanLeadId,
+                            replayError
+                        });
+                    }
                 }
+
 
                 return {
                     isError: true,
@@ -1162,7 +1223,6 @@ function createMcpServer() {
         }
     );
 
-    
     // 8. Get Lead Orders Tool: Fetch order history and line items scoped to verified leadId + phone
     server.registerTool(
         "get_lead_orders",
@@ -1295,7 +1355,7 @@ function createMcpServer() {
                 };
 
             } catch (error: unknown) {
-                console.error("[MCP get_leads_orders] query failed", { leadId: cleanLeadId ?? null, error } );
+                console.error("[MCP get_lead_orders] query failed", { leadId: cleanLeadId ?? null, error } );
 
                 return { 
                     isError: true, 
@@ -1370,7 +1430,7 @@ function createMcpServer() {
                 await client.query('BEGIN');
 
                 const orderRes = await client.query(
-                    `SELECT o.order_id, o.lead_id, o.status
+                    `SELECT l.lead_status, o.order_id, o.lead_id, o.status
                     FROM public.orders o
                     JOIN public.leads l ON l.id = o.lead_id
                     WHERE o.order_id = $1
@@ -1398,6 +1458,23 @@ function createMcpServer() {
                 }
 
                 const order = orderRes.rows[0];
+
+                const isReservedLead = String(order?.lead_status ?? "").trim() === "HUMAN_HANDOFF";
+
+                if (isReservedLead) {
+                    await client.query("ROLLBACK");
+                    return {
+                        isError: true,
+                        content: [{
+                            type: "text",
+                            text: JSON.stringify({
+                                success: false,
+                                error: "RESERVED_LEAD_STATUS",
+                                leadId: cleanLeadId ?? null
+                            })
+                        }]
+                    };
+                }
 
                 if (order.status !== 'PENDING' && order.status !== 'CONFIRMED') {
                     await client.query("ROLLBACK");
@@ -1579,7 +1656,7 @@ function createMcpServer() {
                 try {
                     await client.query('ROLLBACK');
                 } catch (rollbackError) {
-                    console.error("trigger_order_cancelled ROLLBACK failed:", { leadId: cleanLeadId ?? null, rollbackError } );
+                    console.error("[MCP trigger_order_cancelled] ROLLBACK failed:", { leadId: cleanLeadId ?? null, rollbackError } );
                 }
 
                 return { 
@@ -1748,7 +1825,7 @@ function createMcpServer() {
                 leadId: z.number().int().min(1).max(1000000).describe("Trusted internal database ID of the lead"),
                 phone: z.string().min(10).max(15).describe("Customer phone number for ownership verification"),
                 messageContent: z.string().min(16).max(400).describe("Brief content of the message"),
-                intentDetected: z.string().min(7).max(80).uppercase().describe('Classified conversational intent of the message, for example "ORDER_PLACED"')
+                intentDetected: z.string().min(7).max(80).uppercase().describe('Classified conversational intent of the message, for example "PRODUCT_INQUIRY, PRICE_QUESTION, ORDER_INTENT"')
             }
         },
         async ({ leadId, phone, messageContent, intentDetected }) => {
@@ -1849,7 +1926,6 @@ function createMcpServer() {
                                 success: false,
                                 error: "SUMMARY_LOG_NOT_UPDATED",
                                 leadId: cleanLeadId ?? null,
-                                createdAt: res.rows[0]?.created_at ?? null
                             })
                         }]
                     };
@@ -1863,7 +1939,8 @@ function createMcpServer() {
                         text: JSON.stringify({ 
                             success: true, 
                             leadId: cleanLeadId ?? null,
-                            logId: res.rows[0].log_id ?? null
+                            logId: res.rows[0].log_id ?? null,
+                            createdAt: res.rows[0]?.created_at ?? null
                         }) 
                     }] 
                 };
@@ -1939,7 +2016,7 @@ function createMcpServer() {
                             type: "text",
                             text: JSON.stringify({ 
                                 success: true,
-                                message: "NOT_FOUND_SUMMARY_LOG",
+                                message: "No conversation history found",
                                 count: summary.length,
                                 summary: [],
                                 leadId: cleanLeadId ?? null                          
