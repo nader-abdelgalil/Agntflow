@@ -31,6 +31,7 @@ jobs:
         working-directory: ./mcp-server
         run: |
           npm ci
+          npx tsc --noEmit
           npm audit --omit=dev --audit-level=high
           npm run build
 

@@ -108,8 +108,6 @@ Stores core identity and profile metadata for leads.
 
     - `updated_at` (`TIMESTAMPTZ`, `DEFAULT NOW()`)
 
-    - `idempotency_key` (`VARCHAR(128)`, nullable): **Unique retry-protection key scoped per lead** to prevent duplicate order creation on retries.
-
 
 ### 2. `public.products`
 
@@ -154,6 +152,8 @@ Junction table managing many-to-many relationships between leads and products th
     
     - `updated_at` (`TIMESTAMPTZ`, `DEFAULT NOW()`)
 
+    - `PRIMARY KEY (lead_id, product_id)`
+
 
 ### 4. `public.orders`
 
@@ -174,6 +174,9 @@ Financial and transactional head record for lead purchases.
     - `created_at` (`TIMESTAMPTZ`, `DEFAULT NOW()`)
 
     - `updated_at` (`TIMESTAMPTZ`, `DEFAULT NOW()`)
+
+    - `idempotency_key` (`VARCHAR(128)`, nullable): **Unique retry-protection key scoped per lead** to prevent duplicate order creation on retries.
+
 
 
 ### 5. `public.order_items`
