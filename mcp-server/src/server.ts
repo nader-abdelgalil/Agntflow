@@ -13,7 +13,7 @@ const app = express();
 app.use(express.json({ limit: "1mb" }));
 
 app.get("/health", (_req, res) => {
-    res.status(200).json({ ok: true });
+    res.status(200).json({ status: "ok", service: "mcp-server-native" });
 });
 
 const extractApiKey = (req: Request): string | undefined => {
@@ -1982,7 +1982,6 @@ function createMcpServer() {
 
     return server;
 }
-
 interface SessionEntry {
     transport: StreamableHTTPServerTransport;
     lastSeenAt: number;
@@ -1991,35 +1990,74 @@ interface SessionEntry {
 const SESSION_TTL_MS = 60 * 60 * 1000; // 60 minutes
 const transports = new Map<string, SessionEntry>();
 
-// Periodically prune idle sessions to prevent unbounded memory growth
+const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
+let isCleaningUp = false;
+
 const cleanupInterval = setInterval(() => {
-    const now = Date.now();
-    for (const [id, entry] of transports.entries()) {
-        if (now - entry.lastSeenAt > SESSION_TTL_MS) {
-            transports.delete(id);
-            entry.transport.close().catch(() => {});
-        }
+    if (isCleaningUp) {
+        console.warn("[MCP Session] Cleanup skipped: previous pass is still running.");
+        return;
     }
-}, 5 * 60 * 1000);
+    isCleaningUp = true;
+
+    void (async () => {
+        const startedAt = Date.now();
+        let prunedCount = 0;
+
+        try {
+            const now = Date.now();
+            for (const [id, entry] of transports.entries()) {
+                if (now - entry.lastSeenAt > SESSION_TTL_MS) {
+                    transports.delete(id);
+                    try {
+                        await entry.transport.close();
+                        prunedCount += 1;
+                    } catch (err) {
+                        console.warn(`[MCP Session] Failed to close idle session ${id}:`, err);
+                    }
+                }
+            }
+
+            if (prunedCount > 0) {
+                const elapsedMs = Date.now() - startedAt;
+                console.info(`[MCP Session] Pruned ${prunedCount} idle session(s) in ${elapsedMs}ms.`);
+            }
+        } finally {
+            isCleaningUp = false;
+        }
+    })();
+}, CLEANUP_INTERVAL_MS);
 cleanupInterval.unref();
 
-app.all("/mcp", authenticateMCP, async (req: Request, res: Response) => {
+let isShuttingDown = false;
+
+app.all("/mcp", async (req: Request, res: Response) => {
+    if (isShuttingDown) {
+        res.status(503).json({
+            jsonrpc: "2.0",
+            error: { code: -32000, message: "Server is shutting down" },
+            id: null
+        });
+        return;
+    }
+
     try {
         const rawSessionId = req.headers["mcp-session-id"];
         const sessionId = typeof rawSessionId === "string" ? rawSessionId.trim() : undefined;
 
         let transport: StreamableHTTPServerTransport;
+        const existingEntry = sessionId ? transports.get(sessionId) : undefined;
 
-        if (sessionId && transports.has(sessionId)) {
-            // 1. Retrieve existing session and refresh activity timestamp
-            const entry = transports.get(sessionId)!;
-            entry.lastSeenAt = Date.now();
-            transport = entry.transport;
+        if (existingEntry) {
+            existingEntry.lastSeenAt = Date.now();
+            transport = existingEntry.transport;
         } else if (!sessionId && req.method === "POST") {
-            // 2. Create a new session on initialization request
+            let initializedSessionId: string | undefined;
+
             transport = new StreamableHTTPServerTransport({
                 sessionIdGenerator: () => crypto.randomUUID(),
                 onsessioninitialized: (newSessionId) => {
+                    initializedSessionId = newSessionId;
                     transports.set(newSessionId, {
                         transport,
                         lastSeenAt: Date.now()
@@ -2033,10 +2071,17 @@ app.all("/mcp", authenticateMCP, async (req: Request, res: Response) => {
                 }
             };
 
-            const mcpServer = createMcpServer();
-            await mcpServer.connect(transport as Transport);
+            try {
+                const mcpServer = createMcpServer();
+                await mcpServer.connect(transport as Transport);
+            } catch (connectError) {
+                if (initializedSessionId) {
+                    transports.delete(initializedSessionId);
+                }
+                await transport.close().catch(() => {});
+                throw connectError;
+            }
         } else {
-            // 3. Reject missing/invalid session ID on non-initialize requests
             res.status(400).json({
                 jsonrpc: "2.0",
                 error: { code: -32000, message: "Bad Request: No valid session ID provided" },
@@ -2059,11 +2104,6 @@ app.all("/mcp", authenticateMCP, async (req: Request, res: Response) => {
     }
 });
 
-// Health check endpoint
-app.get("/health", (_req: Request, res: Response) => {
-    res.status(200).json({ status: "ok", service: "mcp-server-native" });
-});
-
 const rawPort = process.env.PORT || process.env.MCP_SERVER_PORT || "3001";
 const PORT = Number(rawPort);
 if (!Number.isInteger(PORT) || PORT <= 0 || PORT > 65535) {
@@ -2075,23 +2115,35 @@ const httpServer = app.listen(PORT, "0.0.0.0", () => {
 });
 
 const shutdown = async (signal: string) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+
     console.log(`[Native MCP Server]: Received ${signal}, shutting down cleanly...`);
     clearInterval(cleanupInterval);
 
-    for (const [id, entry] of transports.entries()) {
-        transports.delete(id);
-        await entry.transport.close().catch(() => {});
-    }
+    const forceExitTimer = setTimeout(() => {
+        console.error("[Native MCP Server]: Forced shutdown after timeout.");
+        process.exit(1);
+    }, 10_000);
+    forceExitTimer.unref();
 
-    httpServer.close(async () => {
-        try {
-            await pool.end();
-        } catch (err) {
-            console.error("Error closing PostgreSQL pool:", err);
-        } finally {
-            process.exit(0);
-        }
+    const entries = Array.from(transports.entries());
+    transports.clear();
+    await Promise.allSettled(entries.map(([, entry]) => entry.transport.close()));
+
+    await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeIdleConnections?.();
     });
+
+    try {
+        await pool.end();
+    } catch (err) {
+        console.error("Error closing PostgreSQL pool:", err);
+    } finally {
+        clearTimeout(forceExitTimer);
+        process.exit(0);
+    }
 };
 
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
